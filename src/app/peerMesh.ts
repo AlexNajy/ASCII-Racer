@@ -1,8 +1,9 @@
 import type { Timer } from './dailyBackend.ts';
 import { lobbyOrder, MAX_JOINED, validPeerId, type LobbyPresence } from './lobbyMember.ts';
 
-// Direct links between the members of a lobby: a full mesh of WebRTC connections with two data channels each,
-// signalled over the lobby's broadcast. Pure: the connections, the signalling, the timers, the clock and the random
+// Direct links between the members of a lobby, WebRTC connections with two data channels each, signalled over the
+// lobby's broadcast: a star (the host and each guest; the lobby's game runs through the host) or a full mesh (every
+// pair). Pure: the connections, the signalling, the timers, the clock and the random
 // source are given (peerMeshBrowser.ts makes real RTCPeerConnections), so it runs in tests. App flow, not
 // simulation.
 //
@@ -51,8 +52,11 @@ export interface MeshConnection {
   close(): void; // no event is called after it
 }
 
+export type Topology = 'star' | 'full';
+
 export interface PeerMeshDeps {
   self: string; // own peer id
+  topology: Topology;
   epoch: number; // grows with every mesh of this page (main.ts: the clock, kept increasing), so a new mesh's offers win
   connect(peer: string, events: ConnectionEvents): MeshConnection;
   send(event: string, payload: Record<string, unknown>): Promise<boolean>; // a lobby broadcast; whether it got through
@@ -166,7 +170,8 @@ export class PeerMesh {
     if (this.closed) return;
     const self = list.find((member) => member.peer === this.deps.self);
     const others = new Map<string, MeshMember>();
-    if (self) for (const member of list) if (member.peer !== this.deps.self && validPeerId(member.peer)) others.set(member.peer, member);
+    const linked = (member: MeshMember) => this.deps.topology === 'full' || self?.role === 'host' || member.role === 'host';
+    if (self) for (const member of list) if (member.peer !== this.deps.self && validPeerId(member.peer) && linked(member)) others.set(member.peer, member);
     let changed = false;
     for (const link of [...this.links.values()]) {
       if (others.has(link.peer)) {

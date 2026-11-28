@@ -40,10 +40,11 @@ export function emptyLobbyState(): LobbyState {
   return { tick: 0, cars: Array.from({ length: MAX_PLAYERS }, () => null) };
 }
 
-export function createLobbyWorld(settings: LobbySettings, vertices = true): LobbyWorld {
+// `city` is the city already built from lobbyCitySettings(settings), when there is one: it is only read.
+export function createLobbyWorld(settings: LobbySettings, vertices = true, city?: CityData): LobbyWorld {
   return {
     settings,
-    city: generateCityData(lobbyCitySettings(settings), vertices),
+    city: city ?? generateCityData(lobbyCitySettings(settings), vertices),
     carSettings: LOBBY_CAR_SETTINGS,
     state: emptyLobbyState(),
     previousCars: Array.from({ length: MAX_PLAYERS }, () => null),

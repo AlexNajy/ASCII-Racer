@@ -298,10 +298,14 @@ describe('lobby world: determinism', { timeout: 30000 }, () => {
     ).toBe(LOBBY_REFERENCE_HASH);
   });
 
-  it('gives the same hashes in a world built from scratch, with vertices, and in any order of joins at a tick', () => {
+  it('gives the same hashes in a world built from scratch, with vertices, on a city built before, and in any order of joins at a tick', () => {
     const { hashes } = base();
     expect(scriptedRun(createLobbyWorld(settings, false)).hashes).toEqual(hashes);
     expect(scriptedRun(createLobbyWorld(settings, true)).hashes).toEqual(hashes);
+    const built = generateCityData(lobbyCitySettings(settings), true);
+    const onBuilt = createLobbyWorld(settings, true, built);
+    expect(onBuilt.city).toBe(built);
+    expect(scriptedRun(onBuilt).hashes).toEqual(hashes);
     expect(scriptedRun(freshLobby(settings), (events) => [...events].reverse()).hashes).toEqual(hashes);
     expect(scriptedRun(freshLobby(settings), (events) => [...events].sort((a, b) => (a[1] * 5) % 8 - (b[1] * 5) % 8)).hashes).toEqual(hashes);
   });

@@ -33,6 +33,7 @@ import {
   type MeshChannel,
   type MeshConnection,
   type MeshMember,
+  type Topology,
 } from './peerMesh.ts';
 
 class Clock implements Timer {
@@ -89,9 +90,10 @@ class Net {
   muted = new Set<string>(); // nothing it sends or is sent on a channel arrives
   offline = new Set<string>(); // broadcasts from it are not acknowledged, none reach it
 
-  mesh(peer: string, epoch = 1): PeerMesh {
+  mesh(peer: string, epoch = 1, topology: Topology = 'full'): PeerMesh {
     const mesh = new PeerMesh({
       self: peer,
+      topology,
       epoch,
       connect: (remote, events) => {
         const conn = new FakeConn(this, peer, remote, events);
@@ -334,6 +336,28 @@ describe('PeerMesh', () => {
     expect(allOpen(meshes, 8)).toBe(true);
     expect(net.signals).toHaveLength(56);
     expect(net.live()).toHaveLength(56);
+  });
+
+  it('as a star links only the host and each guest: 7 pairs and 14 broadcasts at eight, the host offering', async () => {
+    const net = new Net();
+    const members = lobby(8);
+    const meshes = members.map((member) => net.mesh(member.peer, 1, 'star'));
+    for (const mesh of meshes) mesh.members(members);
+    await net.clock.advance(0);
+    expect(meshes[0]!.peers().size).toBe(7);
+    expect([...meshes[0]!.peers().values()].every((link) => link.state === 'open')).toBe(true);
+    for (const mesh of meshes.slice(1)) expect([...mesh.peers().entries()]).toEqual([[peer(1), expect.objectContaining({ state: 'open' })]]);
+    expect(net.signals).toHaveLength(14);
+    expect(net.signals.filter((s) => s.event === OFFER_EVENT).every((s) => s.payload.from === peer(1))).toBe(true);
+    expect(net.live()).toHaveLength(14);
+    // A guest leaving or joining changes nothing for the other guests.
+    const fewer = members.filter((member) => member.peer !== peer(5));
+    for (const mesh of meshes) mesh.members(fewer);
+    meshes[4]!.close();
+    await net.clock.advance(1_000);
+    expect(meshes[0]!.peers().size).toBe(6);
+    expect(net.signals).toHaveLength(14);
+    for (const mesh of [meshes[1]!, meshes[2]!]) expect(mesh.peers().size).toBe(1);
   });
 
   it('orders by lobby order whatever order the list comes in', async () => {

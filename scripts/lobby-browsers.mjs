@@ -1,7 +1,8 @@
-// The peer mesh in real browsers on the local Supabase stack (npm run backend:test sets the environment): the site is
-// built against the stack into a temporary folder and served; a host and two guests in separate Chrome contexts get a
-// direct link between every pair, carry test bytes both ways on both channels, and the host's Esc closes every
-// RTCPeerConnection (counted through a wrapped constructor). Waits on conditions, never on fixed sleeps.
+// The peer mesh and the lobby simulation in real browsers on the local Supabase stack (npm run backend:test sets the
+// environment): the site is built against the stack into a temporary folder and served; a host and two guests in
+// separate Chrome contexts get a direct link from the host to each guest (a star: none between the guests), drive with
+// real key events and simulate the same states, carry test bytes both ways on both channels, and the host's Esc
+// closes every RTCPeerConnection (counted through a wrapped constructor). Waits on conditions, never on fixed sleeps.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -92,7 +93,7 @@ async function until(page, what, condition, arg) {
       pages.map(async ({ nickname, page }) => {
         const state = await page.evaluate(() => {
           const debug = window.lobbyDebug?.();
-          return debug && { state: debug.state.kind, status: debug.view?.status, mesh: debug.mesh, connections: window.connectionCount?.() };
+          return debug && { state: debug.state.kind, status: debug.view?.status, mesh: debug.mesh, net: debug.net && { tick: debug.net.tick, status: debug.net.status, slot: debug.net.ownSlot, hostLink: debug.net.hostLink }, connections: window.connectionCount?.() };
         }).catch((reason) => String(reason));
         return `${nickname}: ${JSON.stringify(state)}`;
       }),
@@ -105,7 +106,7 @@ const press = async (page, ...keys) => {
 };
 const debug = (page) => page.evaluate(() => window.lobbyDebug());
 
-test('every pair of a host and two guests gets a direct link that carries bytes both ways, and the host leaving closes them all', async () => {
+test('a host and two guests get a link each way to the host that carries bytes, drive the same simulation, and the host leaving closes them all', async () => {
   const players = [await player('Hosty')];
   const host = players[0].page;
   await press(host, 'ArrowDown', 'ArrowDown', 'ArrowDown', 'Enter', 'ArrowUp', 'Enter');
@@ -121,13 +122,49 @@ test('every pair of a host and two guests gets a direct link that carries bytes 
   }
   const allOpen = (count) => {
     const peers = Object.values(window.lobbyDebug().mesh.peers ?? {});
-    return peers.length === count - 1 && peers.every((link) => link.state === 'open' && link.rtt !== null);
+    return peers.length === count && peers.every((link) => link.state === 'open' && link.rtt !== null);
   };
-  for (const [i, { page }] of players.entries()) await until(page, `every link of player ${i} open`, allOpen, PLAYERS);
+  for (const [i, { page }] of players.entries()) await until(page, `every link of player ${i} open`, allOpen, i === 0 ? PLAYERS - 1 : 1);
   const states = await Promise.all(players.map(({ page }) => debug(page)));
-  // One offer and one answer per pair; an honest retry on a slow machine may cost one more round.
+  // One offer and one answer per guest; an honest retry on a slow machine may cost one more round.
   const signals = states.reduce((sum, state) => sum + state.mesh.signals, 0);
-  assert.ok(signals >= PLAYERS * (PLAYERS - 1) && signals <= 2 * PLAYERS * (PLAYERS - 1), `signalling broadcasts: ${signals}`);
+  assert.ok(signals >= 2 * (PLAYERS - 1) && signals <= 4 * (PLAYERS - 1), `signalling broadcasts: ${signals}`);
+
+  // Everyone drives the same simulation: each guest has its car, holds keys, and every page has the same state at
+  // the same ticks, without a resync.
+  const driving = () => {
+    const net = window.lobbyDebug().net;
+    return net && (net.role === 'host' || (net.status === 'running' && net.ownSlot >= 0));
+  };
+  for (const [i, { page }] of players.entries()) await until(page, `player ${i} driving its car`, driving);
+  const combos = [['KeyW'], ['KeyW', 'KeyA'], ['KeyW', 'KeyD'], ['KeyW', 'Space', 'KeyA']];
+  for (let round = 0; round < combos.length; round++) {
+    await Promise.all(players.map(async ({ page }, i) => {
+      for (const key of combos[(round + i) % combos.length]) await page.keyboard.down(key);
+    }));
+    await host.waitForTimeout(700);
+    await Promise.all(players.map(async ({ page }, i) => {
+      for (const key of combos[(round + i) % combos.length]) await page.keyboard.up(key);
+    }));
+  }
+  for (const [i, { page }] of players.entries()) {
+    const moved = await page.evaluate(() => {
+      const net = window.lobbyDebug().net;
+      return net.cars[net.ownSlot].speed;
+    });
+    assert.ok(moved > 1, `player ${i}'s own car follows its keys: ${moved} m/s`);
+  }
+  const ticks = await Promise.all(players.map(({ page }) => page.evaluate(() => window.lobbyDebug().net.tick)));
+  const at = Math.min(...ticks) - 1;
+  // Every page passes that tick's hash, recorded as it was reached.
+  const hashes = await Promise.all(players.map(({ page }) => page.evaluate((tick) => window.lobbyNetDebug.hashAt(tick), at)));
+  assert.ok(hashes[0] !== null && hashes.every((hash) => hash === hashes[0]), `states at tick ${at}: ${hashes.join(' ')}`);
+  for (const { page } of players.slice(1)) {
+    const { stats } = (await debug(page)).net;
+    assert.equal(stats.resyncRequests, 0, 'no resync');
+    assert.equal(stats.snapshotsApplied, 1, 'one snapshot, at the join');
+  }
+  assert.equal((await debug(host)).net.stats.resyncsServed, 0);
 
   for (const { page } of players) {
     await page.evaluate((count) => {
@@ -137,7 +174,7 @@ test('every pair of a host and two guests gets a direct link that carries bytes 
   }
   const ids = states.map((state) => state.view.self);
   for (const [i, { page }] of players.entries()) {
-    const from = ids.filter((_, j) => j !== i);
+    const from = i === 0 ? ids.slice(1) : [ids[0]];
     // Unordered inputs without retransmits may lose a packet even on one machine; control is reliable.
     await until(page, `every control packet at player ${i}`, ({ from, packets }) => from.every((peer) => window.lobbyDebug().mesh.received[peer]?.control === packets), { from, packets: PACKETS });
     const received = (await debug(page)).mesh.received;
@@ -152,7 +189,8 @@ test('every pair of a host and two guests gets a direct link that carries bytes 
   for (const [i, { page }] of players.entries()) {
     await until(page, `no live connection at player ${i}`, () => window.connectionCount().live === 0);
     const { created } = await page.evaluate(() => window.connectionCount());
-    assert.ok(created >= PLAYERS - 1 && created <= 2 * (PLAYERS - 1), `connections created: ${created}`);
+    const links = i === 0 ? PLAYERS - 1 : 1;
+    assert.ok(created >= links && created <= 2 * links, `connections created: ${created}`);
   }
   for (const { errors } of players) assert.deepEqual(errors, []);
 });

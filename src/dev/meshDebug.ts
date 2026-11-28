@@ -1,7 +1,7 @@
 import { ALL_PEERS, type PeerMesh } from '../app/peerMesh.ts';
 
 // lobby=debug's hooks into the peer mesh for headless checks: test packets whose bytes can be checked on arrival,
-// counts of what was sent and what arrived per peer and channel, a steady stream of input packets, peers this page
+// counts of what was sent and what arrived per peer and channel (test packets only), a steady stream of input packets, peers this page
 // can't connect to and silent links.
 type Kind = 'inputs' | 'control';
 
@@ -13,18 +13,27 @@ interface Counts {
   last: number;
 }
 
-// Bytes 0-3 the sequence number, the rest a pattern of it.
+// Bytes 0-3 TEST_MAGIC (so the lobby's own packets on the same channels are told apart and not counted), 4-7 the
+// sequence number, the rest a pattern of it.
+const TEST_MAGIC = 0x54455354;
+const TEST_HEADER = 8;
+
 export function testPacket(seq: number, length: number): Uint8Array {
-  const bytes = new Uint8Array(Math.max(4, length));
-  new DataView(bytes.buffer).setUint32(0, seq >>> 0);
-  for (let i = 4; i < bytes.length; i++) bytes[i] = (seq + i * 7) & 255;
+  const bytes = new Uint8Array(Math.max(TEST_HEADER, length));
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, TEST_MAGIC);
+  view.setUint32(4, seq >>> 0);
+  for (let i = TEST_HEADER; i < bytes.length; i++) bytes[i] = (seq + i * 7) & 255;
   return bytes;
 }
 
-function packetSeq(bytes: Uint8Array): number | null {
-  if (bytes.length < 4) return null;
-  const seq = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0);
-  for (let i = 4; i < bytes.length; i++) if (bytes[i] !== ((seq + i * 7) & 255)) return null;
+// The sequence number, null for a test packet that isn't what was sent, undefined for another packet.
+function packetSeq(bytes: Uint8Array): number | null | undefined {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (bytes.length < 4 || view.getUint32(0) !== TEST_MAGIC) return undefined;
+  if (bytes.length < TEST_HEADER) return null;
+  const seq = view.getUint32(4);
+  for (let i = TEST_HEADER; i < bytes.length; i++) if (bytes[i] !== ((seq + i * 7) & 255)) return null;
   return seq;
 }
 
@@ -42,6 +51,7 @@ export function meshDebug() {
     const start = performance.now();
     const at = counts(peer);
     const number = packetSeq(bytes);
+    if (number === undefined) return;
     if (number === null) at.bad++;
     else {
       at[kind]++;

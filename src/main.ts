@@ -27,7 +27,10 @@ import { POND_RADIUS } from './game/park.ts';
 import { signalPhase } from './game/signals.ts';
 import { generateRoute, type Route } from './game/route.ts';
 import { goTick, raceTicks, type Race } from './game/race.ts';
-import { decodeLogText, encodeLogText, InputRecorder } from './game/inputLog.ts';
+import { decodeLogText, encodeLogText, inputCode, InputRecorder } from './game/inputLog.ts';
+import { addCar, createLobbyWorld, hashLobbyState, lobbyInputs, stepLobbyWorld, type LobbyWorld } from './game/lobbyWorld.ts';
+import { LobbyLink } from './app/lobbyLink.ts';
+import { LobbyGuest } from './game/lobbyNet.ts';
 import { replayInWorld } from './game/replay.ts';
 import { createWorld, regenerateCity as regenerateWorldCity, startRace, stepWorld, type CityData } from './game/world.ts';
 import { DAILY_EPOCH, dailyCitySettings, dailyRace, dayNumber, MS_PER_DAY } from './game/daily.ts';
@@ -517,6 +520,12 @@ let lobbyChanged = false; // the session's view changed; read in the frame loop
 let lobbyMesh: PeerMesh | null = null;
 let meshEpoch = 0;
 const lobbyMeshDebug = urlParams.lobbyDebug ? meshDebug() : null;
+// The input read on the last tick, for the brake lights and the engine.
+let carInput = NO_INPUT;
+// The lobby's simulation while in the lobby state; lobby=debug can make it lose outgoing input packets.
+let lobbyLink: LobbyLink | null = null;
+let lobbyHardest: Impact | null = null; // the hardest impact of the lobby steps since the last frame
+const lobbyNetFaults = urlParams.lobbyDebug ? { loss: 0 } : null;
 function openLobby(role: 'host' | 'guest', code: string, settings?: LobbySettings) {
   leaveLobby();
   if (!lobbyChannels) return;
@@ -539,6 +548,7 @@ function openLobby(role: 'host' | 'guest', code: string, settings?: LobbySetting
   meshEpoch = Math.max(Date.now(), meshEpoch + 1);
   lobbyMesh = new PeerMesh({
     self: lobbyPeer,
+    topology: 'star',
     epoch: meshEpoch,
     connect: browserConnections(lobbyMeshDebug?.faults),
     send: (event, payload) => session.send(event, payload),
@@ -566,8 +576,12 @@ window.addEventListener('pagehide', leaveLobby);
 if (lobbyMeshDebug) {
   const debug = lobbyMeshDebug;
   Object.assign(window, {
-    lobbyDebug: () => ({ state: gameState, seed: world.citySettings.seed, blocks: world.citySettings.blocksPerSide, view: lobbySession?.view() ?? null, mesh: debug.state() }),
+    lobbyDebug: () => ({ state: gameState, seed: world.citySettings.seed, blocks: world.citySettings.blocksPerSide, view: lobbySession?.view() ?? null, mesh: debug.state(), net: lobbyNetState() }),
     lobbyMeshDebug: debug,
+    lobbyNetDebug: {
+      hashAt: (tick: number) => lobbyLink?.hashes.get(tick) ?? null,
+      setLoss: (share: number) => (lobbyNetFaults!.loss = share),
+    },
   });
 }
 // shape= and color= pick the car as the garage would (saved with the next change unless under shot).
@@ -857,6 +871,7 @@ if (urlParams.state === 'race' || urlParams.state === 'results') {
   enterState(world, gameState, MENU);
   world.carSettings = carSettingsFor(gameState, carSettings);
   openLobby('host', code, settings);
+  if (gameState.kind === 'lobby' && urlParams.tick === null) startLobbyNet(gameState);
 } else if (urlParams.state === 'loading') {
   gameState = loading('unlimited');
 } else if (urlParams.entry !== null) {
@@ -881,6 +896,15 @@ const urlChangedRace = urlParams.gate !== null || urlParams.car ? world.race : n
 const heldTick = urlParams.tick;
 const heldInput = urlParams.drive && (gameState.kind === 'race' || gameState.kind === 'lobby') ? { ...NO_INPUT, throttle: 1 } : NO_INPUT;
 for (let i = 0; i < (heldTick ?? 0); i++) stepWorld(world, heldInput);
+// A held lobby is the host alone, its car stepped there in its slot's lobby world.
+if (gameState.kind === 'lobby' && heldTick !== null) {
+  const lobby = createLobbyWorld(gameState.settings, true, lobbyCityData());
+  addCar(lobby, 0);
+  const inputs = lobbyInputs();
+  inputs[0] = inputCode(heldInput);
+  for (let i = 0; i < heldTick; i++) stepLobbyWorld(lobby, inputs);
+  showLobbyCar(lobby, 0, false);
+}
 if (finishAtStart && world.race) {
   world.race.nextGate = world.race.route.gates.length;
   world.race.phase = 'finished';
@@ -945,6 +969,81 @@ function newUnlimitedRoute(): Route | null {
 // App flow, not simulation: lobby codes come from the browser's random source.
 function randomUnit(): number {
   return crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
+}
+
+// The lobby's simulation runs its own world on the city already built; the player's car is copied into `world` after
+// every step, so the camera, the HUD, the particles and the sounds read it as in single player.
+function lobbyCityData(): CityData {
+  const { city, layout, fences, driveways, streetLights, intersections, signalOffsets, roadGraph, models, colliders } = world;
+  return { city, layout, fences, driveways, streetLights, intersections, signalOffsets, roadGraph, models, colliders };
+}
+function showLobbyCar(lobby: LobbyWorld, slot: number, stepped: boolean) {
+  const car = slot >= 0 ? lobby.state.cars[slot] : null;
+  if (!car) return;
+  world.car = { ...car };
+  world.previousCar = { ...((stepped && lobby.previousCars[slot]) || car) };
+  if (!stepped) return;
+  const impact = lobby.impacts[slot];
+  if (impact) {
+    crashDebris(impact);
+    if (!lobbyHardest || impact.speed > lobbyHardest.speed) lobbyHardest = impact;
+  }
+  driftParticles();
+}
+function lobbyInput(): number {
+  carInput = settings.movement === Movement.Car && gameState.kind === 'lobby' ? readCarInput() : NO_INPUT;
+  try {
+    return inputCode(carInput);
+  } catch {
+    return inputCode(NO_INPUT);
+  }
+}
+function startLobbyNet(state: Extract<GameState, { kind: 'lobby' }>) {
+  stopLobbyNet();
+  const host = state.role === 'host' ? lobbyPeer : lobbySession?.view().members.find((member) => member.role === 'host')?.peer;
+  if (!host) return;
+  lobbyLink = new LobbyLink({
+    role: state.role,
+    world: createLobbyWorld(state.settings, true, lobbyCityData()),
+    self: lobbyPeer,
+    host,
+    mesh: lobbyMesh,
+    members: () => lobbySession?.view().members ?? [],
+    now: () => performance.now(),
+    input: lobbyInput,
+    stepped: (lobby, slot) => showLobbyCar(lobby, slot, true),
+    restored: (lobby, slot) => showLobbyCar(lobby, slot, false),
+    every: (callback, ms) => {
+      const id = setInterval(callback, ms);
+      return () => clearInterval(id);
+    },
+    debug: urlParams.lobbyDebug,
+    drop: lobbyNetFaults ? () => Math.random() < lobbyNetFaults.loss : undefined,
+  });
+}
+function stopLobbyNet() {
+  lobbyLink?.close();
+  lobbyLink = null;
+  lobbyHardest = null;
+}
+// lobby=debug: the simulation's tick and hash, the slots, the counters and each slot's car.
+function lobbyNetState() {
+  if (!lobbyLink) return null;
+  const { net } = lobbyLink;
+  const { state } = net.world;
+  return {
+    role: net instanceof LobbyGuest ? 'guest' : 'host',
+    tick: state.tick,
+    hash: hashLobbyState(state),
+    ownSlot: lobbyLink.ownSlot(),
+    slots: [...net.slots],
+    status: lobbyLink.guestStatus(),
+    hostLink: lobbyLink.hostLink(),
+    buffered: net instanceof LobbyGuest ? net.buffered() : 0,
+    stats: structuredClone(net.stats),
+    pumps: { ...lobbyLink.pumps },
+    cars: state.cars.map((car) => car && { x: car.x, z: car.z, heading: car.heading, speed: Math.hypot(car.velocityX, car.velocityZ) }),
+  };
 }
 
 function dailyCityBuilt(seed: number): boolean {
@@ -1075,6 +1174,8 @@ function setGameState(entered: GameState) {
   else if (next.kind === 'lobby' && next.role === 'host' && gameState.kind !== 'lobby') openLobby('host', next.code, next.settings);
   world.carSettings = carSettingsFor(next, carSettings);
   enterState(world, next, gameState);
+  if (next.kind !== 'lobby') stopLobbyNet();
+  else if (gameState.kind !== 'lobby' && heldTick === null) startLobbyNet(next);
   // Every state but the results puts the car somewhere new.
   if (next.kind !== 'results' && next.kind !== 'dailyResults') faceCarHeading();
   gameState = next;
@@ -1291,6 +1392,11 @@ function applyJoinLobbyChange({ screen, leave, join }: JoinLobbyChange) {
 // What the lobby's session says, applied to the game state: a guest's join leads to its city, a guest's lobby that
 // ended back to the join screen saying why, a change of the host's settings to its city built again.
 function updateLobby() {
+  if (gameState.kind === 'lobby' && lobbyLink?.guestStatus() === 'versionMismatch') {
+    const code = gameState.code;
+    leaveLobby();
+    return changeState(joinLobbyAt(code, 'versionMismatch'));
+  }
   if (!lobbySession || !lobbyChanged) return;
   lobbyChanged = false;
   const view = lobbySession.view();
@@ -1321,9 +1427,17 @@ function lobbyHudValues(state: Extract<GameState, { kind: 'lobby' }>): LobbyHudV
   return {
     code: view.code,
     players: view.members.length,
-    status: LOBBY_STATUS_TEXT[view.status] ?? null,
+    status: LOBBY_STATUS_TEXT[view.status] ?? (state.role === 'guest' ? guestNetText() : null),
     names: view.members.map((member) => ({ nickname: member.nickname, host: member.role === 'host', you: member.peer === view.self, link: links?.get(member.peer) ?? null })),
   };
+}
+// A guest takes part only through its link to the host: what it waits for, when it does.
+function guestNetText(): string | null {
+  if (!lobbyLink) return null;
+  const link = lobbyLink.hostLink();
+  if (link === 'failed') return 'no link to host - esc';
+  if (link !== 'open') return 'connecting to host...';
+  return lobbyLink.guestStatus() === 'running' && lobbyLink.ownSlot() >= 0 ? null : 'syncing...';
 }
 let lobbyNames = false; // the panel's names shown: a change of its size redraws the text layer
 function applyCreateLobbyChange({ screen, leave, create }: CreateLobbyChange) {
@@ -1353,7 +1467,6 @@ window.addEventListener(
   },
   { capture: true },
 );
-let carInput = NO_INPUT;
 // The inputs of the race being driven, one per tick it reads them.
 const recorder = new InputRecorder();
 let recordedRace: Race | null = null;
@@ -1394,9 +1507,16 @@ function frame(timeMs: number) {
   const dt = heldTick === null ? capFrameSeconds(Math.max(0, timeMs - previousTimeMs) / 1000) : 0;
   previousTimeMs = Math.max(previousTimeMs, timeMs);
   updateLobby();
-  const frameImpact: { hardest: Impact | null } = { hardest: null };
+  lobbyLink?.pump('frame');
+  const frameImpact: { hardest: Impact | null } = { hardest: lobbyHardest };
+  lobbyHardest = null;
   if (heldTick === null) advanceClock(clock, dt, () => {
-    carInput = settings.movement === Movement.Car && (gameState.kind === 'race' || gameState.kind === 'lobby') ? readCarInput() : NO_INPUT;
+    // In the lobby the car is the lobby simulation's (lobbyLink); the world's clock only moves the signals.
+    if (gameState.kind === 'lobby') {
+      world.tick++;
+      return;
+    }
+    carInput = settings.movement === Movement.Car && gameState.kind === 'race' ? readCarInput() : NO_INPUT;
     const reading = world.race?.phase === 'running' ? world.race : null;
     const { impact, race: raceEvent } = stepWorld(world, carInput);
     observeRace(raceCues, world.race, world.tick, raceEvent);
@@ -1440,7 +1560,7 @@ function frame(timeMs: number) {
   updateParticles(particles, dt);
   // Drawn between the last two ticks by the time left over, so motion is smooth on any refresh rate.
   const { car } = world;
-  const drawnCar = blendCars(world.previousCar, car, clock.leftover / TICK_SECONDS);
+  const drawnCar = blendCars(world.previousCar, car, lobbyLink && gameState.kind === 'lobby' ? lobbyLink.fraction() : clock.leftover / TICK_SECONDS);
   let fovBoost = 0;
   if (settings.movement === Movement.FlyCamera) {
     updateFlyCamera(camera, dt);
