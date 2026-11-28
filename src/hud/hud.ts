@@ -2,7 +2,7 @@ import { raceTicks, type Race } from '../game/race.ts';
 import { blockRows } from './blockFont.ts';
 import type { Guidance } from './guidance.ts';
 import { drawLobbyPanel, lobbyPanelSize, withoutNames, type LobbyHudValues } from './lobbyHud.ts';
-import { drawMinimap, fitMinimap, type Minimap, type MinimapCar } from './minimap.ts';
+import { drawMinimap, fitMinimap, type Minimap, type MinimapCar, type MinimapMarker } from './minimap.ts';
 import {
   ARROW_PANEL_HEIGHT,
   ARROW_PANEL_WIDTH,
@@ -41,9 +41,9 @@ const BAR_FILLED_COLOR = 0xe0a030;
 const BAR_EMPTY_COLOR = 0x4a3c1c;
 
 export interface HudValues {
-  speed: number; // m/s, how fast the car moves in any direction
+  speed: number | null; // m/s, how fast the car moves in any direction; null without a car (its place left see-through)
   topSpeed: number; // m/s, the full mark of the bar
-  minimap?: { minimap: Minimap; car: MinimapCar };
+  minimap?: { minimap: Minimap; car: MinimapCar | null; others?: readonly MinimapMarker[] };
   race?: RaceHudValues;
   lobby?: LobbyHudValues; // top left, dropped when it doesn't fit clear of the other elements
 }
@@ -63,7 +63,7 @@ const GIVE_UP_COLOR = 0xff7040;
 const GIVE_UP_BACKING_COLUMNS = 2;
 const GIVE_UP_HEIGHT = 3; // a solid row above and below the line
 
-interface Rect {
+export interface Rect {
   left: number;
   top: number;
   width: number;
@@ -185,13 +185,15 @@ function blankExcept(grid: TextGrid, rect: Rect, kept: Rect): void {
   }
 }
 
-// True when the give-up question is on the grid after this call.
-export function drawHud(grid: TextGrid, { speed, topSpeed, minimap, race, lobby }: HudValues): boolean {
+// True when the give-up question is on the grid after this call. `placed`, when given, gets the rectangle of every
+// element placed (the speedometer's too while it has no car), for what is drawn over the scene around them.
+export function drawHud(grid: TextGrid, { speed, topSpeed, minimap, race, lobby }: HudValues, placed?: Rect[]): boolean {
   const left = grid.columns - MARGIN - PANEL_WIDTH;
   const top = grid.rows - MARGIN - PANEL_HEIGHT;
   const elements: Element[] = [];
   if (left >= 0 && top >= 0) {
-    elements.push({ rect: { left, top, width: PANEL_WIDTH, height: PANEL_HEIGHT }, draw: () => drawSpeedometer(grid, left, top, speed, topSpeed) });
+    const draw = () => (speed === null ? grid.fill(left, top, PANEL_WIDTH, PANEL_HEIGHT) : drawSpeedometer(grid, left, top, speed, topSpeed));
+    elements.push({ rect: { left, top, width: PANEL_WIDTH, height: PANEL_HEIGHT }, draw });
     if (minimap) {
       // The map never takes the timer's place (free driving and screens without a timer reserve it too), nor the
       // speedometer's: only a scale beside the speedometer with a margin between them, and clear of the timer.
@@ -203,7 +205,7 @@ export function drawHud(grid: TextGrid, { speed, topSpeed, minimap, race, lobby 
         const { width, height } = minimap.minimap.layout;
         const mapTop = grid.rows - MARGIN - height;
         const route = race ? { route: race.race.route, nextGate: race.race.nextGate } : null;
-        elements.push({ rect: { left: MARGIN, top: mapTop, width, height }, draw: () => drawMinimap(grid, minimap.minimap, MARGIN, mapTop, minimap.car, route) });
+        elements.push({ rect: { left: MARGIN, top: mapTop, width, height }, draw: () => drawMinimap(grid, minimap.minimap, MARGIN, mapTop, minimap.car, route, minimap.others) });
       }
     }
     if (race) elements.push(...raceElements(grid, race, elements.map(({ rect }) => rect)));
@@ -215,6 +217,7 @@ export function drawHud(grid: TextGrid, { speed, topSpeed, minimap, race, lobby 
       break;
     }
   }
+  if (placed) placed.push(...elements.map(({ rect }) => rect));
   const question = race?.giveUp === undefined ? null : questionPlace(grid, elements.map(({ rect }) => rect));
   const asked = race?.giveUp === true;
   for (const element of elements) {

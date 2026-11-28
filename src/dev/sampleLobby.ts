@@ -1,11 +1,37 @@
 import type { LobbyMember } from '../app/lobbyMember.ts';
 import type { LobbyView } from '../app/lobbySession.ts';
 import type { PeerLink } from '../app/peerMesh.ts';
+import { createCar, type Car } from '../game/car.ts';
 import { serialiseLobbySettings, type LobbySettings } from '../game/lobbySettings.ts';
 import { lobbyVersionKey } from '../game/lobbyVersion.ts';
+import type { CarShape } from '../render/models/car.ts';
 
-// A made-up lobby for shots (members=): the player hosting, then made-up guests, all connected.
+// A made-up lobby for shots (members=): the player hosting, then made-up guests, all connected, each in slot i.
 const NICKNAMES = ['nightowl', 'Kat', 'drift king', 'mira77', 'Bo', 'apexhunter', 'lowlights'];
+
+// The guests' cars, placed from the player's car at the held tick: metres ahead and to the right of it, quarter turns
+// left of its heading. Picked for seed 1's shots (the player 89 m up the avenue north of the middle junction): ahead
+// in its lane, beside it, on the cross street west of the next junction behind the corner buildings, far up the
+// avenue past the names' distance, oncoming, and a close pair on the far side.
+const SAMPLE_CARS: readonly { forward: number; right: number; quarterTurns: number; shape: CarShape; color: string }[] = [
+  { forward: 24, right: 0, quarterTurns: 0, shape: 'hatchback', color: 'sky' },
+  { forward: 3, right: -5, quarterTurns: 0, shape: 'wedge', color: 'magenta' },
+  { forward: 58.6, right: -37, quarterTurns: -1, shape: 'coupe', color: 'teal' },
+  { forward: 150, right: -5, quarterTurns: 0, shape: 'van', color: 'gold' },
+  { forward: 38, right: -9, quarterTurns: 2, shape: 'pickup', color: 'lime' },
+  { forward: 15, right: -9, quarterTurns: 0, shape: 'van', color: 'violet' },
+  { forward: 18, right: -11.5, quarterTurns: 0, shape: 'pickup', color: 'rose' },
+];
+
+// Guest i's car (slot i, 1 to count - 1), standing at its sample spot round `own`.
+export function sampleCars(own: Car, count: number): { slot: number; car: Car }[] {
+  const forwardX = -Math.sin(own.heading);
+  const forwardZ = -Math.cos(own.heading);
+  return SAMPLE_CARS.slice(0, Math.max(0, count - 1)).map(({ forward, right, quarterTurns }, i) => ({
+    slot: i + 1,
+    car: createCar(own.x + forwardX * forward - forwardZ * right, own.z + forwardZ * forward + forwardX * right, own.heading + (quarterTurns * Math.PI) / 2),
+  }));
+}
 
 export function sampleLobby(code: string, settings: LobbySettings, count: number, nickname: string): LobbyView {
   const settingsText = serialiseLobbySettings(settings);
@@ -13,8 +39,8 @@ export function sampleLobby(code: string, settings: LobbySettings, count: number
     peer: i.toString(16).padStart(16, '0'),
     role: i === 0 ? 'host' : 'guest',
     nickname: i === 0 ? nickname : NICKNAMES[i - 1],
-    shape: 'coupe',
-    color: 'ember',
+    shape: i === 0 ? 'coupe' : SAMPLE_CARS[i - 1].shape,
+    color: i === 0 ? 'ember' : SAMPLE_CARS[i - 1].color,
     version: lobbyVersionKey(),
     joined: i,
     ...(i === 0 ? { settings: settingsText } : {}),

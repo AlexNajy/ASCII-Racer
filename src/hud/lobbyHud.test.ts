@@ -95,6 +95,19 @@ describe('lobby panel with members', () => {
     expect(grid.dirty).toBe(false);
   });
 
+  it("writes each other member's name in its car colour, the player's own in yellow", () => {
+    const grid = new TextGrid(60, 16);
+    const names = [
+      { nickname: 'anon', host: true, you: true, color: 0x123456 },
+      { nickname: 'Kat', host: false, you: false, color: 0xff80ff },
+      { nickname: 'Bo', host: false, you: false },
+    ];
+    drawLobbyPanel(grid, 0, 0, { code: 'ABC234', players: 3, names });
+    expect(grid.get(2, 3)?.color).toBe(0xffd070);
+    expect(grid.get(2, 4)?.color).toBe(0xff80ff);
+    expect(grid.get(2, 5)?.color).toBe(0xd0d0d0);
+  });
+
   it('drops the names before the panel when the grid is short', () => {
     const grid = new TextGrid(100, 12);
     drawHud(grid, { speed: 0, topSpeed: 32, lobby: crowded });

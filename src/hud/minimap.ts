@@ -44,6 +44,9 @@ const START = { char: 'S', color: 0xd0d0d0 };
 // Indexed by the heading in quarter turns: 0 faces -Z (north), positive turns left (west).
 // A and V rather than ^ and v, which are too small in the font to find.
 const CAR_GLYPHS = ['A', '<', 'V', '>'];
+// Other players' cars in a lobby, each in its player's colour: unlike the route, the gates, the start, the finish and
+// the own car's arrows.
+export const OTHER_CAR_GLYPH = '*';
 
 // One axis: world positions of the road edges and the cell positions they map to, in increasing order.
 // Cell c covers [c - 0.5, c + 0.5], so road line i fills exactly cell i × (block + 1).
@@ -205,7 +208,16 @@ export function routeOverlay(layout: MinimapLayout, { route, nextGate }: Minimap
 export interface Minimap {
   city: City;
   layout: MinimapLayout;
-  drawn: { layout: MinimapLayout; grid: TextGrid; columns: number; rows: number; left: number; top: number; car: { column: number; row: number } | null } | null;
+  drawn: {
+    layout: MinimapLayout;
+    grid: TextGrid;
+    columns: number;
+    rows: number;
+    left: number;
+    top: number;
+    car: { column: number; row: number } | null;
+    others: Map<number, MapCell>; // by cell index, as drawn
+  } | null;
   route: MinimapRoute | null; // what `overlay` was made from
   overlay: Map<number, MapCell>;
 }
@@ -257,10 +269,37 @@ export interface MinimapCar {
   heading: number;
 }
 
+// Another player's car: where, and its player's colour.
+export interface MinimapMarker {
+  x: number;
+  z: number;
+  color: number;
+}
+
+// The other cars' cells by cell index; of several in one cell the first in the list wins.
+export function markerCells(layout: MinimapLayout, others: readonly MinimapMarker[]): Map<number, MapCell> {
+  const cells = new Map<number, MapCell>();
+  for (const { x, z, color } of others) {
+    const { column, row } = minimapCell(layout, x, z);
+    const i = row * layout.columns + column;
+    if (!cells.has(i)) cells.set(i, { char: OTHER_CAR_GLYPH, color });
+  }
+  return cells;
+}
+
 // Draws the panel with its top left corner at (left, top). Everything is redrawn when the grid, its size or the
-// place changed or the grid was cleared (the frame's corner is gone); otherwise only the car's old and new cells
-// and, when the route or its next gate changed, the route cells that differ.
-export function drawMinimap(grid: TextGrid, minimap: Minimap, left: number, top: number, car: MinimapCar, route: MinimapRoute | null = null): void {
+// place changed or the grid was cleared (the frame's corner is gone); otherwise only the cells the cars left, their
+// new cells and, when the route or its next gate changed, the route cells that differ. The own car (none while the
+// player has no car) is over the other cars, which are over everything else.
+export function drawMinimap(
+  grid: TextGrid,
+  minimap: Minimap,
+  left: number,
+  top: number,
+  car: MinimapCar | null,
+  route: MinimapRoute | null = null,
+  others: readonly MinimapMarker[] = [],
+): void {
   const { layout } = minimap;
   const mapLeft = left + 1 + PADDING_COLUMNS;
   const mapTop = top + 1 + PADDING_ROWS;
@@ -295,9 +334,18 @@ export function drawMinimap(grid: TextGrid, minimap: Minimap, left: number, top:
       for (let column = 0; column < layout.columns; column++) putMap(column, row);
     }
   }
-  const cell = minimapCell(layout, car.x, car.z);
-  const previous = intact && drawn ? drawn.car : null;
-  if (previous && (previous.column !== cell.column || previous.row !== cell.row)) putMap(previous.column, previous.row);
-  grid.put(mapLeft + cell.column, mapTop + cell.row, carGlyph(car.heading), CAR_COLOR, true);
-  minimap.drawn = { layout, grid, columns: grid.columns, rows: grid.rows, left, top, car: cell };
+  const cell = car && minimapCell(layout, car.x, car.z);
+  const carIndex = cell ? cell.row * layout.columns + cell.column : -1;
+  const markers = markerCells(layout, others);
+  if (intact && drawn) {
+    const previous = drawn.car;
+    const vacated = (i: number) => i !== carIndex && !markers.has(i);
+    if (previous && vacated(previous.row * layout.columns + previous.column)) putMap(previous.column, previous.row);
+    for (const i of drawn.others.keys()) if (vacated(i)) putMap(i % layout.columns, Math.floor(i / layout.columns));
+  }
+  for (const [i, marker] of markers) {
+    if (i !== carIndex) grid.put(mapLeft + (i % layout.columns), mapTop + Math.floor(i / layout.columns), marker.char, marker.color, true);
+  }
+  if (car && cell) grid.put(mapLeft + cell.column, mapTop + cell.row, carGlyph(car.heading), CAR_COLOR, true);
+  minimap.drawn = { layout, grid, columns: grid.columns, rows: grid.rows, left, top, car: cell, others: markers };
 }

@@ -102,6 +102,8 @@ const SHOTS = [
   { name: 'lobby-members', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', drive: true, members: 5 },
   { name: 'lobby-members-full', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', drive: true, members: 8, viewport: [1280, 720] },
   { name: 'lobby-members-small', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', drive: true, members: 8, viewport: [800, 500] },
+  { name: 'lobby-members-glyph16', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', drive: true, members: 8, cell: 16, viewport: [640, 400] },
+  { name: 'lobby-members-grey', camera: null, mode: 'brightness', tick: 300, state: 'lobby', drive: true, members: 8 },
   { name: 'loading', camera: null, mode: 'glyphs', tick: 300, state: 'loading' },
   // Day 329 (seed 424449): 10 gates, 1800 m. The flyover's marker runs the route in about 8 s, so 300 and 420 show
   // it in two places.

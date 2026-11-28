@@ -144,6 +144,21 @@ describe('drawHud', () => {
     drawHud(grid, { speed: 10, topSpeed: 0 });
     expect(row(grid, 7)).not.toContain('#');
   });
+
+  it('leaves the speedometer see-through without a car, keeping its place, and blanks it when the car goes', () => {
+    const grid = new TextGrid(100, 40);
+    const rects: { left: number; top: number; width: number; height: number }[] = [];
+    drawHud(grid, { speed: null, topSpeed: 32 }, rects);
+    expect(rects).toEqual([{ left: panelLeft(grid), top: panelTop(grid), width: PANEL_WIDTH, height: PANEL_HEIGHT }]);
+    for (let y = 0; y < PANEL_HEIGHT; y++) expect(row(grid, y).trim()).toBe('');
+    expect(grid.get(panelLeft(grid), panelTop(grid))?.background).toBe(false);
+    drawHud(grid, { speed: 12, topSpeed: 32 });
+    drawHud(grid, { speed: null, topSpeed: 32 });
+    for (let y = 0; y < PANEL_HEIGHT; y++) expect(row(grid, y).trim()).toBe('');
+    grid.dirty = false;
+    drawHud(grid, { speed: null, topSpeed: 32 });
+    expect(grid.dirty).toBe(false);
+  });
 });
 
 describe('give-up question', () => {

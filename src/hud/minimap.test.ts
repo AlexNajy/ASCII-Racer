@@ -17,7 +17,11 @@ import {
   minimapPosition,
   routeCells,
   routeOverlay,
+  drawMinimap,
+  markerCells,
+  OTHER_CAR_GLYPH,
   type Minimap,
+  type MinimapMarker,
 } from './minimap.ts';
 import { TextGrid } from './textGrid.ts';
 
@@ -574,5 +578,83 @@ describe('drawing the route through drawHud', () => {
     for (let row = grid.rows - 1 - height; row < grid.rows - 1; row++) {
       for (let column = 1; column < 1 + width; column++) expect(grid.get(column, row)).toEqual(fresh.get(column, row));
     }
+  });
+});
+
+describe('other players on the minimap', () => {
+  const c = city();
+  const perRow = DEFAULT_CITY_SETTINGS.blocksPerSide + 1;
+  const junction = (row: number, column: number) => c.junctions[row * perRow + column];
+  const route = generateRoute(roadGraph(c), 1);
+  const at = (j: { x: number; z: number }, color = 0x40d0ff): MinimapMarker => ({ x: j.x, z: j.z, color });
+  // Draws at a fixed corner of a grid big enough for the largest scale.
+  const draw = (grid: TextGrid, minimap: Minimap, car: { x: number; z: number } | null, others: MinimapMarker[], withRoute = false) =>
+    drawMinimap(grid, minimap, 0, 0, car && { ...car, heading: 0 }, withRoute ? { route, nextGate: 0 } : null, others);
+  const mapCell = (grid: TextGrid, minimap: Minimap, x: number, z: number) => {
+    const { column, row } = minimapCell(minimap.layout, x, z);
+    return grid.get(1 + 2 + column, 1 + 1 + row)!;
+  };
+
+  it('marks each other car in its colour at every scale, under the own car', () => {
+    for (const scale of MINIMAP_SCALES) {
+      const minimap = createMinimap(c);
+      minimap.layout = minimapLayout(c, scale);
+      const grid = new TextGrid(80, 40);
+      const own = junction(4, 4);
+      const other = junction(2, 4);
+      draw(grid, minimap, own, [at(other, 0x123456), at(own, 0xabcdef)]);
+      const marker = mapCell(grid, minimap, other.x, other.z);
+      expect(String.fromCharCode(marker.code)).toBe(OTHER_CAR_GLYPH);
+      expect(marker.color).toBe(0x123456);
+      expect(String.fromCharCode(mapCell(grid, minimap, own.x, own.z).code)).toBe('A');
+    }
+  });
+
+  it('puts other cars over the route and its gates', () => {
+    const minimap = createMinimap(c);
+    const grid = new TextGrid(80, 40);
+    const gate = route.gates[0].point;
+    draw(grid, minimap, null, [at(gate)], true);
+    expect(String.fromCharCode(mapCell(grid, minimap, gate.x, gate.z).code)).toBe(OTHER_CAR_GLYPH);
+  });
+
+  it('gives a shared cell to the first car listed', () => {
+    const layout = minimapLayout(c, MINIMAP_SCALES[3]);
+    const j = junction(3, 3);
+    const cells = markerCells(layout, [at(j, 1), { x: j.x + 1, z: j.z, color: 2 }]);
+    expect([...cells.values()].map(({ color }) => color)).toEqual([1]);
+  });
+
+  it('restores the cells other cars left, leaves no marker of a car that is gone and is clean when nothing moved', () => {
+    for (const withRoute of [false, true]) {
+      const minimap = createMinimap(c);
+      const grid = new TextGrid(80, 40);
+      const own = junction(4, 4);
+      draw(grid, minimap, own, [at(junction(2, 2)), at(junction(6, 6))], withRoute);
+      grid.dirty = false;
+      draw(grid, minimap, own, [at(junction(2, 2)), at(junction(6, 6))], withRoute);
+      expect(grid.dirty).toBe(false);
+      draw(grid, minimap, own, [at(junction(2, 3))], withRoute);
+      const fresh = new TextGrid(80, 40);
+      draw(fresh, createMinimap(c), own, [at(junction(2, 3))], withRoute);
+      expect(grid.data).toEqual(fresh.data);
+      // The own car gone too (the player lost its car).
+      draw(grid, minimap, null, [], withRoute);
+      const empty = new TextGrid(80, 40);
+      draw(empty, createMinimap(c), null, [], withRoute);
+      expect(grid.data).toEqual(empty.data);
+    }
+  });
+
+  it('shows the cell under the own car again when another car leaves it', () => {
+    const minimap = createMinimap(c);
+    const grid = new TextGrid(80, 40);
+    const a = junction(3, 4);
+    const b = junction(5, 4);
+    draw(grid, minimap, a, [at(b)]);
+    draw(grid, minimap, b, [at(a)]);
+    const fresh = new TextGrid(80, 40);
+    draw(fresh, createMinimap(c), b, [at(a)]);
+    expect(grid.data).toEqual(fresh.data);
   });
 });

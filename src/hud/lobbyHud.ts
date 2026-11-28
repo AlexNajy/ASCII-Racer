@@ -17,6 +17,7 @@ export interface LobbyHudName {
   host: boolean;
   you: boolean;
   link?: LobbyHudLink | null; // none without a mesh
+  color?: number; // the player's car colour as its name tag shows it; the player's own row stays yellow
 }
 
 export interface LobbyHudValues {
@@ -80,7 +81,7 @@ export function drawLobbyPanel(grid: TextGrid, left: number, top: number, values
     color: i === 0 ? CODE_COLOR : values.status ? STATUS_COLOR : PLAYERS_COLOR,
   }));
   if (namesShown(values)) {
-    for (const name of values.names!.slice(0, MAX_PLAYERS)) rows.push({ text: nameLine(name), color: name.you ? YOU_COLOR : NAME_COLOR, link: name.you ? null : name.link });
+    for (const name of values.names!.slice(0, MAX_PLAYERS)) rows.push({ text: nameLine(name), color: name.you ? YOU_COLOR : (name.color ?? NAME_COLOR), link: name.you ? null : name.link });
   }
   grid.write(left, top, frame, { color: FRAME_COLOR, background: true });
   rows.forEach(({ text, color, link }, i) => {
