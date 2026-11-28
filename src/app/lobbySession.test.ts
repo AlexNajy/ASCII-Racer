@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defaultLobbySettings, MAX_PLAYERS, serialiseLobbySettings } from '../game/lobbySettings.ts';
-import { SIMULATION_VERSION } from '../game/version.ts';
+import { lobbyVersionKey } from '../game/lobbyVersion.ts';
 import { CAR_COLORS } from '../render/models/palettes.ts';
 import type { Timer } from './dailyBackend.ts';
 import { MAX_JOINED, type LobbyPresence } from './lobbyMember.ts';
@@ -169,7 +169,7 @@ function guestMeta(guest: LobbySession): Record<string, unknown> {
 let peers = 0;
 function self(more: Partial<LobbySelf> = {}): LobbySelf {
   peers++;
-  return { peer: peers.toString(16).padStart(16, '0'), nickname: `player${peers}`, shape: 'coupe', color: 'ember', version: SIMULATION_VERSION, ...more };
+  return { peer: peers.toString(16).padStart(16, '0'), nickname: `player${peers}`, shape: 'coupe', color: 'ember', version: lobbyVersionKey(), ...more };
 }
 
 const SETTINGS = defaultLobbySettings(42);
@@ -271,7 +271,7 @@ describe('lobby session', () => {
     const server = new Server();
     const clock = new Clock();
     const host = await hostOn(server, clock);
-    const guest = await guestOn(server, clock, 'ABCDEF', self({ version: SIMULATION_VERSION + 1 }));
+    const guest = await guestOn(server, clock, 'ABCDEF', self({ version: lobbyVersionKey() + 1 }));
     expect(guest.view().status).toBe('versionMismatch');
     expect(host.view().members).toHaveLength(1);
   });
@@ -570,7 +570,7 @@ describe('lobby session', () => {
     const fakes = await Promise.all(Array.from({ length: MAX_NEW_METAS + 10 }, () => server.raw()));
     // Every fake at once, ahead of the host, in one sync, as a joiner's first presence would bring them.
     for (const [i, fake] of fakes.entries()) {
-      fake.place({ peer: i.toString(16).padStart(16, 'a'), role: 'guest', nickname: `n${i}`, shape: 'coupe', color: 'ember', version: SIMULATION_VERSION, joined: 5 });
+      fake.place({ peer: i.toString(16).padStart(16, 'a'), role: 'guest', nickname: `n${i}`, shape: 'coupe', color: 'ember', version: lobbyVersionKey(), joined: 5 });
     }
     await hostOn(server, clock);
     const guest = await guestOn(server, clock);
@@ -584,7 +584,7 @@ describe('lobby session', () => {
     const clock = new Clock();
     const fakeHost = await server.raw();
     const peer = 'abababababababab';
-    const meta = { peer, role: 'host', nickname: 'hosty', shape: 'van', color: 'ember', version: SIMULATION_VERSION, joined: 10 };
+    const meta = { peer, role: 'host', nickname: 'hosty', shape: 'van', color: 'ember', version: lobbyVersionKey(), joined: 10 };
     const reordered = (seed: number, extra = {}) => JSON.stringify({ routeLength: 'medium', ...extra, avenues: 'some', downtown: 'medium', size: 'medium', seed });
     await fakeHost.track({ ...meta, settings: reordered(42, { junk: 1 }) });
     const guest = await guestOn(server, clock);

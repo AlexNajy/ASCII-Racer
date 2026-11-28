@@ -47,7 +47,7 @@ import { sampleLinks, sampleLobby } from './dev/sampleLobby.ts';
 import { meshDebug } from './dev/meshDebug.ts';
 import { PeerMesh, type PeerLink } from './app/peerMesh.ts';
 import { browserConnections, webRtcAvailable } from './app/peerMeshBrowser.ts';
-import { SIMULATION_VERSION } from './game/version.ts';
+import { lobbyVersionKey } from './game/lobbyVersion.ts';
 import {
   dailyTry,
   finishedRecord,
@@ -526,7 +526,7 @@ function openLobby(role: 'host' | 'guest', code: string, settings?: LobbySetting
     now: () => Date.now(),
     random: randomUnit,
     randomCode: () => randomLobbyCode(randomUnit),
-    self: { peer: lobbyPeer, nickname: runNickname(playerSettings.nickname), shape: playerSettings.carShape, color: playerSettings.carColor, version: SIMULATION_VERSION },
+    self: { peer: lobbyPeer, nickname: runNickname(playerSettings.nickname), shape: playerSettings.carShape, color: playerSettings.carColor, version: lobbyVersionKey() },
     changed: () => {
       lobbyChanged = true;
       queueMicrotask(meshMembers); // not in the frame loop: a hidden tab's frames stop

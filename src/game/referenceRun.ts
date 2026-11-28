@@ -1,7 +1,7 @@
 import { NO_INPUT, type CarInput } from './carInput.ts';
 import type { Car } from './car.ts';
 import { RACE_PHASES, type Race, type RaceEvent } from './race.ts';
-import { stepWorld, type World } from './world.ts';
+import { stepWorld, type CityData, type World } from './world.ts';
 import type { JunctionControl } from './city.ts';
 import { hypot } from '../math/deterministic.ts';
 import { blockSeed, createRandom } from '../math/random.ts';
@@ -77,7 +77,7 @@ export function hashRace(hasher: Hasher, race: Race): void {
 }
 
 // Everything generation decided that the simulation or its verification can see.
-export function cityDigest(world: World): number {
+export function cityDigest(world: CityData): number {
   const hasher = new Hasher();
   const { colliders, layout, city, fences, driveways, streetLights, intersections, signalOffsets } = world;
   hasher.numbers([colliders.length, layout.buildings.length, fences.length, driveways.length, streetLights.length]);

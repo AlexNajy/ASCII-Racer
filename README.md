@@ -193,7 +193,7 @@ npm run backend:stop   # stop it
   - [x] Create lobby screen: settings, generated city, lobby code
   - [x] Join lobby screen and lobby presence over Supabase Realtime
   - [x] WebRTC data channels between players, signalled through the lobby
-  - [ ] Lobby world: a simulation with a car per player slot, stepped from one input per car, with snapshots, a binary form and a state hash; a car alone in it drives exactly as in single player
+  - [x] Lobby world: a simulation with a car per player slot, stepped from one input per car, with snapshots, a binary form and a state hash; a car alone in it drives exactly as in single player
   - [ ] Lobby simulation over the mesh: a shared tick, input packets with redundancy and a fixed input delay, the host scheduling who joins and leaves, a snapshot for joiners, the host relaying for pairs without a link
   - [ ] Other players' cars on screen: garage look, nickname over the car, markers on the minimap
   - [ ] Car against car collisions in the simulation

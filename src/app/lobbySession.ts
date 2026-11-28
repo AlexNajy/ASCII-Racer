@@ -46,7 +46,7 @@ export interface LobbySelf {
   nickname: string; // runNickname's
   shape: CarShape;
   color: string;
-  version: number;
+  version: number; // lobbyVersionKey()
 }
 
 export interface LobbySessionDeps {

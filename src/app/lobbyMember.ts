@@ -16,7 +16,7 @@ export interface LobbyPresence {
   nickname: string;
   shape: CarShape;
   color: string;
-  version: number;
+  version: number; // lobbyVersionKey(): the simulation and lobby versions in one number
   joined: number;
   settings?: string;
 }

@@ -10,7 +10,7 @@ import { peerIdFrom } from '../src/app/lobbyMember.ts';
 import { HOST_GRACE_MS, JOIN_TIMEOUT_MS, LobbySession, SETTINGS_MIN_GAP_MS, type LobbyStatus, type LobbyView } from '../src/app/lobbySession.ts';
 import { defaultLobbySettings, MAX_PLAYERS, serialiseLobbySettings } from '../src/game/lobbySettings.ts';
 import { randomLobbyCode } from '../src/game/lobbyCode.ts';
-import { SIMULATION_VERSION } from '../src/game/version.ts';
+import { lobbyVersionKey } from '../src/game/lobbyVersion.ts';
 
 function env(name: string): string {
   const value = process.env[name];
@@ -36,7 +36,7 @@ interface Player {
   client: SupabaseClient;
 }
 
-function player(role: 'host' | 'guest', code: string, version = SIMULATION_VERSION, codes: string[] = [], peer = peerIdFrom(random32), nickname = `p${peer.slice(0, 6)}`): Player {
+function player(role: 'host' | 'guest', code: string, version = lobbyVersionKey(), codes: string[] = [], peer = peerIdFrom(random32), nickname = `p${peer.slice(0, 6)}`): Player {
   const client = createClient(URL, KEY, { auth: { persistSession: false, autoRefreshToken: false } });
   clients.push(client);
   const deps = {
@@ -109,7 +109,7 @@ test('another simulation version is refused; a wrong code is not found', async (
   const code = randomLobbyCode(Math.random);
   const host = player('host', code);
   await until('the host open', status(host, 'open'));
-  const stale = player('guest', code, SIMULATION_VERSION + 1);
+  const stale = player('guest', code, lobbyVersionKey() + 1);
   await until('version mismatch', status(stale, 'versionMismatch'));
   assert.equal(host.view().members.length, 1);
   const lost = player('guest', randomLobbyCode(Math.random));
@@ -155,7 +155,7 @@ test('a code collision between two hosts is resolved', async () => {
   const first = player('host', code);
   await until('the first host open', status(first, 'open'));
   const other = randomLobbyCode(Math.random);
-  const second = player('host', code, SIMULATION_VERSION, [other]);
+  const second = player('host', code, lobbyVersionKey(), [other]);
   await until('the second host open', status(second, 'open'));
   assert.equal(first.view().code, code);
   assert.equal(second.view().code, other);
@@ -173,7 +173,7 @@ test('a guest leaving and joining again with the same peer id is seen by everyon
   await until('other joined', status(other, 'joined'));
   const peer = peerIdFrom(random32);
   for (const nickname of ['first', 'second']) {
-    const guest = player('guest', code, SIMULATION_VERSION, [], peer, nickname);
+    const guest = player('guest', code, lobbyVersionKey(), [], peer, nickname);
     await until(`${nickname} joined`, status(guest, 'joined'));
     for (const p of [host, other]) await until(`${nickname} shown`, () => p.view().members.some((m) => m.peer === peer && m.nickname === nickname));
     guest.session.leave();
@@ -221,7 +221,7 @@ test('oversized payloads, fifty fake members, join keys at the bounds and a sett
   await until('the host open', status(host, 'open'));
   const guest = player('guest', code);
   await until('the guest joined', status(guest, 'joined'));
-  const fake = (i: number, extra = {}) => ({ peer: i.toString(16).padStart(16, 'c'), role: 'guest', nickname: `fake${i}`, shape: 'coupe', color: 'ember', version: SIMULATION_VERSION, joined: Date.now() + i, ...extra });
+  const fake = (i: number, extra = {}) => ({ peer: i.toString(16).padStart(16, 'c'), role: 'guest', nickname: `fake${i}`, shape: 'coupe', color: 'ember', version: lobbyVersionKey(), joined: Date.now() + i, ...extra });
   const big = await raw(code, 'big');
   assert.equal(await big.track({ ...fake(900), nickname: 'x'.repeat(500_000) }), 'ok');
   const wide = await raw(code, 'wide');
