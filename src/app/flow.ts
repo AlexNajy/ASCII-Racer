@@ -62,7 +62,7 @@ export function carSettingsFor(state: GameState, devSettings: CarSettings): CarS
     state.kind === 'preRace' ||
     state.kind === 'dailyResults' ||
     state.kind === 'lobby' ||
-    ((state.kind === 'race' || state.kind === 'loading') && (state.mode === 'daily' || state.mode === 'lobby'));
+    ((state.kind === 'race' || state.kind === 'loading') && (state.mode === 'daily' || state.mode === 'lobby' || state.mode === 'joinedLobby'));
   return fixed ? DAILY_CAR_SETTINGS : devSettings;
 }
 
@@ -102,6 +102,7 @@ export function enterState(world: World, next: GameState, previous: GameState): 
     case 'garage': // reached from the menu, the car stays where the menu stood it; the garage turns its own
     case 'settings':
     case 'createLobby':
+    case 'joinLobby':
       return;
   }
 }

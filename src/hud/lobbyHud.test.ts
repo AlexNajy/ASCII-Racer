@@ -4,7 +4,7 @@ import { createRace } from '../game/race.ts';
 import { roadGraph } from '../game/roadGraph.ts';
 import { generateRoute } from '../game/route.ts';
 import { drawHud } from './hud.ts';
-import { drawLobbyPanel, lobbyLines, lobbyPanelSize } from './lobbyHud.ts';
+import { drawLobbyPanel, lobbyLines, lobbyPanelSize, nameLine, namesShown } from './lobbyHud.ts';
 import { createMinimap } from './minimap.ts';
 import { TextGrid } from './textGrid.ts';
 
@@ -34,6 +34,49 @@ describe('lobby panel', () => {
     grid.dirty = false;
     drawLobbyPanel(grid, 3, 2, lobby);
     expect(grid.dirty).toBe(false);
+  });
+});
+
+const names = [
+  { nickname: 'hosty', host: true, you: false },
+  { nickname: 'anon', host: false, you: true },
+  { nickname: 'longnickname', host: false, you: false },
+];
+const crowded = { code: 'ABC234', players: 3, names };
+
+describe('lobby panel with members', () => {
+  it('shows the status instead of the count, and names only with two or more', () => {
+    expect(lobbyLines({ ...lobby, status: 'reconnecting' })).toEqual(['LOBBY ABC234', 'reconnecting']);
+    expect(namesShown({ ...lobby, names: [names[1]] })).toBe(false);
+    expect(lobbyPanelSize({ ...lobby, names: [names[1]] })).toEqual(lobbyPanelSize(lobby));
+    expect(namesShown(crowded)).toBe(true);
+    expect(nameLine(names[0])).toBe('hosty        host');
+    expect(nameLine(names[1])).toBe('anon              you');
+  });
+
+  it('keeps one rectangle whatever the count, every cell once, see-through under the frame', () => {
+    const size = lobbyPanelSize(crowded);
+    expect(lobbyPanelSize({ ...crowded, names: [...names, ...names, ...names] })).toEqual(size);
+    expect(size.height).toBe(4 + 8);
+    const grid = new TextGrid(60, 30);
+    drawLobbyPanel(grid, 1, 1, crowded);
+    const rows = Array.from({ length: size.height }, (_, y) => line(grid, 1 + y));
+    expect(rows[3]).toContain('hosty        host');
+    expect(rows[6]).toMatch(/^ \+-+\+/);
+    expect(grid.get(2, 1 + size.height - 1)!.background).toBe(false);
+    grid.dirty = false;
+    drawLobbyPanel(grid, 1, 1, crowded);
+    expect(grid.dirty).toBe(false);
+  });
+
+  it('drops the names before the panel when the grid is short', () => {
+    const grid = new TextGrid(100, 12);
+    drawHud(grid, { speed: 0, topSpeed: 32, lobby: crowded });
+    expect(text(grid)).toContain('3/8 players');
+    expect(text(grid)).not.toContain('hosty');
+    const tall = new TextGrid(100, 40);
+    drawHud(tall, { speed: 0, topSpeed: 32, lobby: crowded });
+    expect(text(tall)).toContain('hosty');
   });
 });
 

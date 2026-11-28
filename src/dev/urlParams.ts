@@ -2,6 +2,9 @@ import { CELL_WIDTH_MAX, CELL_WIDTH_MIN, RenderMode } from './menu.ts';
 import { RESULTS_OPTIONS, type GameStateKind } from '../app/gameState.ts';
 import { LOBBY_ROWS, SEED_DIGITS } from '../app/createLobbyMenu.ts';
 import { GARAGE_ROWS } from '../app/garageMenu.ts';
+import { codeCharacter, JOIN_STATUSES, type JoinStatus } from '../app/joinLobbyMenu.ts';
+import { LOBBY_CODE_LENGTH } from '../game/lobbyCode.ts';
+import { MAX_PLAYERS } from '../game/lobbySettings.ts';
 import { MENU_ENTRIES } from '../app/mainMenu.ts';
 import { NICKNAME_MAX, nicknameCharacter } from '../app/settings.ts';
 import { SETTINGS_ROWS } from '../app/settingsMenu.ts';
@@ -31,9 +34,12 @@ export interface UrlParams {
   giveUp: boolean; // with state=dailyrace: Esc has asked whether to give up
   board: number | null; // with state=dailyresults: a made-up board of this many finished runs, the player's among them when finished
   entry: number | null; // the menu entry (with state=results the finish screen's option, state=settings or garage the row) selected at the start, 0 first
-  edit: string | null; // with state=settings: the nickname being typed, as if typed so far; with state=createlobby: the seed's digits
+  edit: string | null; // with state=settings: the nickname being typed, as if typed so far; with state=createlobby: the seed's digits; with state=joinlobby: the code
+  joinStatus: JoinStatus | null; // with state=joinlobby: the status line shown
+  members: number | null; // with state=lobby under shot: a made-up lobby of this many players
   shape: CarShape | null; // the car's body shape instead of the stored one
   color: string | null; // the car's colour (a CAR_COLORS id) instead of the stored one
+  lobbyDebug: boolean; // lobby=debug: window.lobbyDebug() gives the game state's kind and the lobby session's view, for headless checks
   audioDebug: boolean; // audio=debug: window.audioDebug.stats() reads the audio graph (state, master gain, nodes, level)
   dailyStorage: boolean; // whether this load may read and write the daily's try in storage (dailyStorageAllowed)
 }
@@ -51,6 +57,7 @@ const URL_STATES: Record<string, UrlState> = {
   garage: 'garage',
   loading: 'loading',
   createlobby: 'createLobby',
+  joinlobby: 'joinLobby',
   lobby: 'lobby',
 };
 const DAILY_STATES: readonly UrlState[] = ['preRace', 'dailyRace', 'dailyResults'];
@@ -102,6 +109,9 @@ export function parseUrlParams(search: string): UrlParams {
   const giveUp = query.get('giveup');
   const board = query.get('board');
   const audio = query.get('audio');
+  const lobby = query.get('lobby');
+  const joinStatus = query.get('joinstatus');
+  const members = query.get('members');
 
   let renderMode: RenderMode | null = null;
   if (mode !== null) {
@@ -169,8 +179,20 @@ export function parseUrlParams(search: string): UrlParams {
 
   if (edit !== null && state === 'createlobby') {
     if (edit.length > SEED_DIGITS || !/^[0-9]*$/.test(edit)) throw new Error(`URL parameter edit: with state=createlobby up to ${SEED_DIGITS} digits`);
+    if (entryNumber !== null && entryNumber !== 0) throw new Error('URL parameter edit: with state=createlobby the seed row is typed, so entry= must be 0 or absent');
+  } else if (edit !== null && state === 'joinlobby') {
+    if (edit.length > LOBBY_CODE_LENGTH || [...edit].some((char) => codeCharacter(char) !== char)) {
+      throw new Error(`URL parameter edit: with state=joinlobby up to ${LOBBY_CODE_LENGTH} upper-case code characters`);
+    }
   } else if (edit !== null && (state !== 'settings' || edit.length > NICKNAME_MAX || ![...edit].every(nicknameCharacter))) {
-    throw new Error(`URL parameter edit: needs state=settings and up to ${NICKNAME_MAX} letters, digits or spaces, or state=createlobby and digits`);
+    throw new Error(`URL parameter edit: needs state=settings and up to ${NICKNAME_MAX} letters, digits or spaces, state=createlobby and digits, or state=joinlobby and a code`);
+  }
+  if (joinStatus !== null && (state !== 'joinlobby' || !JOIN_STATUSES.includes(joinStatus as JoinStatus))) {
+    throw new Error(`URL parameter joinstatus: needs state=joinlobby and one of ${JOIN_STATUSES.join(', ')}`);
+  }
+  const membersNumber = members === null ? null : number('members', members);
+  if (membersNumber !== null && (state !== 'lobby' || !Number.isInteger(membersNumber) || membersNumber < 1 || membersNumber > MAX_PLAYERS)) {
+    throw new Error(`URL parameter members: needs state=lobby and a whole number, 1 to ${MAX_PLAYERS}`);
   }
 
   const urlState = state === null ? 'menu' : URL_STATES[state];
@@ -189,6 +211,7 @@ export function parseUrlParams(search: string): UrlParams {
   }
 
   if (audio !== null && audio !== 'debug') throw new Error(`URL parameter audio: "${audio}" is not debug`);
+  if (lobby !== null && lobby !== 'debug') throw new Error(`URL parameter lobby: "${lobby}" is not debug`);
 
   // The daily states are for pictures: on a normal load they would race a day's route or show a result without its
   // stored try, so they are ignored there and the game opens on the menu.
@@ -223,8 +246,11 @@ export function parseUrlParams(search: string): UrlParams {
     board: ignored ? null : boardNumber,
     entry: entryNumber,
     edit,
+    joinStatus: joinStatus as JoinStatus | null,
+    members: membersNumber,
     shape: carShape,
     color,
+    lobbyDebug: lobby === 'debug',
     audioDebug: audio === 'debug',
     dailyStorage: dailyStorageAllowed(search),
   };

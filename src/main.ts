@@ -39,6 +39,12 @@ import type { DailyResults } from './app/dailyResults.ts';
 import { copyText } from './app/clipboard.ts';
 import { shareLabel, shareText, type ShareFeedback } from './app/share.ts';
 import { browserBackend } from './app/dailyBackendBrowser.ts';
+import { lobbyTransport } from './app/lobbyChannelBrowser.ts';
+import { peerIdFrom } from './app/lobbyMember.ts';
+import { GUEST_ENDS, LobbySession, type GuestStatus, type LobbyStatus, type LobbyView } from './app/lobbySession.ts';
+import { joinLobbyKey, type JoinLobbyChange } from './app/joinLobbyMenu.ts';
+import { sampleLobby } from './dev/sampleLobby.ts';
+import { SIMULATION_VERSION } from './game/version.ts';
 import {
   dailyTry,
   finishedRecord,
@@ -58,7 +64,10 @@ import {
   FIRST_OPTION,
   GARAGE,
   giveUp,
+  guestLobby,
   hostLobby,
+  joinLobbyAt,
+  loadingJoinedLobby,
   loadingLobby,
   MENU,
   menuAt,
@@ -84,7 +93,7 @@ import {
   type CreateLobbyChange,
   type LobbyDraft,
 } from './app/createLobbyMenu.ts';
-import { defaultLobbySettings, DEFAULT_LOBBY_CHOICES, lobbyCitySettings, LOBBY_BLOCKS, LOBBY_SIZES, type LobbySettings } from './game/lobbySettings.ts';
+import { defaultLobbySettings, DEFAULT_LOBBY_CHOICES, lobbyCitySettings, LOBBY_BLOCKS, LOBBY_SIZES, serialiseLobbySettings, type LobbySettings } from './game/lobbySettings.ts';
 import { randomLobbyCode } from './game/lobbyCode.ts';
 import { cycleChoice, GARAGE_ROWS, garageClick, type GarageChange } from './app/garageMenu.ts';
 import { pointerCell } from './app/pointer.ts';
@@ -121,6 +130,8 @@ import { drawLoadingScreen } from './hud/loadingScreen.ts';
 import { drawMenuScreen, menuEntryAt, menuLayout } from './hud/menuScreen.ts';
 import { dailyResultsLayout, drawDailyResultsScreen, drawPreRaceScreen } from './hud/dailyScreens.ts';
 import { createLobbyLayout, createLobbyRowAt, drawCreateLobbyScreen } from './hud/createLobbyScreen.ts';
+import { drawJoinLobbyScreen } from './hud/joinLobbyScreen.ts';
+import { namesShown, type LobbyHudValues } from './hud/lobbyHud.ts';
 import { drawSettingsScreen, settingsLayout, settingsRowAt } from './hud/settingsScreen.ts';
 import { drawTestCard } from './hud/testCard.ts';
 import { printableRows, TextGrid } from './hud/textGrid.ts';
@@ -493,6 +504,36 @@ const resultsBoard =
       if (urlParams.hud !== 'test') hud.clear();
     },
   });
+// Lobbies: at most one session, over the app's one supabase-js client, so only with a backend configuration (none
+// in the default build, on dev URL loads or in shots: then nothing is requested and a lobby is offline).
+const lobbyPeer = peerIdFrom(() => crypto.getRandomValues(new Uint32Array(1))[0]);
+const lobbyChannels = backendBrowser && lobbyTransport(backendBrowser.client, lobbyPeer);
+let lobbySession: LobbySession | null = null;
+let lobbyChanged = false; // the session's view changed; read in the frame loop
+function openLobby(role: 'host' | 'guest', code: string, settings?: LobbySettings) {
+  leaveLobby();
+  if (!lobbyChannels) return;
+  const deps = {
+    transport: lobbyChannels,
+    timer: backendBrowser!.timer,
+    now: () => Date.now(),
+    random: randomUnit,
+    randomCode: () => randomLobbyCode(randomUnit),
+    self: { peer: lobbyPeer, nickname: runNickname(playerSettings.nickname), shape: playerSettings.carShape, color: playerSettings.carColor, version: SIMULATION_VERSION },
+    changed: () => {
+      lobbyChanged = true;
+    },
+  };
+  lobbySession = role === 'host' ? LobbySession.host(deps, code, settings!) : LobbySession.guest(deps, code);
+}
+function leaveLobby() {
+  lobbySession?.leave();
+  lobbySession = null;
+}
+window.addEventListener('pagehide', leaveLobby);
+if (urlParams.lobbyDebug) {
+  (window as unknown as { lobbyDebug: () => object }).lobbyDebug = () => ({ state: gameState, seed: world.citySettings.seed, blocks: world.citySettings.blocksPerSide, view: lobbySession?.view() ?? null });
+}
 // shape= and color= pick the car as the garage would (saved with the next change unless under shot).
 if (urlParams.shape) playerSettings = { ...playerSettings, carShape: urlParams.shape };
 if (urlParams.color) playerSettings = { ...playerSettings, carColor: urlParams.color };
@@ -769,12 +810,17 @@ if (urlParams.state === 'race' || urlParams.state === 'results') {
 } else if (urlParams.state === 'createLobby') {
   const editing = urlParams.edit === null ? null : { text: urlParams.edit, invalid: false };
   gameState = { kind: 'createLobby', ...createLobbyScreen(undefined, urlParams.entry ?? 0), editing };
+} else if (urlParams.state === 'joinLobby') {
+  gameState = joinLobbyAt(urlParams.edit ?? '', urlParams.joinStatus);
 } else if (urlParams.state === 'lobby') {
   // A shot's lobby is whatever city seed= and blocks= built, with a fixed code.
   const size = LOBBY_SIZES.find((name) => LOBBY_BLOCKS[name] === citySettings.blocksPerSide) ?? DEFAULT_LOBBY_CHOICES.size;
-  gameState = hostLobby(urlParams.shot ? SHOT_LOBBY_CODE : randomLobbyCode(randomUnit), { ...defaultLobbySettings(Math.max(1, citySettings.seed)), size });
+  const code = urlParams.shot ? SHOT_LOBBY_CODE : randomLobbyCode(randomUnit);
+  const settings: LobbySettings = { ...defaultLobbySettings(Math.max(1, citySettings.seed)), size };
+  gameState = hostLobby(code, settings);
   enterState(world, gameState, MENU);
   world.carSettings = carSettingsFor(gameState, carSettings);
+  openLobby('host', code, settings);
 } else if (urlParams.state === 'loading') {
   gameState = loading('unlimited');
 } else if (urlParams.entry !== null) {
@@ -883,6 +929,9 @@ function finishLoading() {
       const settings: LobbySettings = lobbySettingsOf(gameState.draft, gameState.draft.seed ?? randomCitySeed());
       loadCity(lobbyCitySettings(settings));
       setGameState(hostLobby(randomLobbyCode(randomUnit), settings));
+    } else if (gameState.mode === 'joinedLobby') {
+      loadCity(lobbyCitySettings(gameState.settings));
+      setGameState(guestLobby(gameState.code, gameState.settings));
     } else {
       setGameState(loaded(gameState, newUnlimitedRoute()));
     }
@@ -984,6 +1033,10 @@ function setGameState(entered: GameState) {
     if ((next.kind === 'preRace' || next.kind === 'dailyResults') && next.kind !== gameState.kind) dailyBackend.open();
     else if (!daily) dailyBackend.close();
   }
+  // A lobby's session lives through its join, its loading and the lobby itself; a host's starts with its lobby.
+  const inLobby = next.kind === 'lobby' || (next.kind === 'loading' && next.mode === 'joinedLobby') || (next.kind === 'joinLobby' && next.status === 'joining');
+  if (!inLobby) leaveLobby();
+  else if (next.kind === 'lobby' && next.role === 'host' && gameState.kind !== 'lobby') openLobby('host', next.code, next.settings);
   world.carSettings = carSettingsFor(next, carSettings);
   enterState(world, next, gameState);
   // Every state but the results puts the car somewhere new.
@@ -995,11 +1048,11 @@ function setGameState(entered: GameState) {
 // The menu, the finish screen, the garage and the settings are lists chosen from with the keys and the mouse, which
 // is never captured there.
 function hasList(state: GameState): boolean {
-  return state.kind === 'menu' || state.kind === 'createLobby' || state.kind === 'results' || state.kind === 'settings' || state.kind === 'garage' || state.kind === 'dailyResults';
+  return state.kind === 'menu' || state.kind === 'createLobby' || state.kind === 'joinLobby' || state.kind === 'results' || state.kind === 'settings' || state.kind === 'garage' || state.kind === 'dailyResults';
 }
 // The menu's flight, behind the menu, the settings and the daily results when no race is left to watch.
 function menuFlight(): boolean {
-  return gameState.kind === 'menu' || gameState.kind === 'settings' || gameState.kind === 'createLobby' || (gameState.kind === 'dailyResults' && !world.race);
+  return gameState.kind === 'menu' || gameState.kind === 'settings' || gameState.kind === 'createLobby' || gameState.kind === 'joinLobby' || (gameState.kind === 'dailyResults' && !world.race);
 }
 // Only on screen in the car movement; the fly camera hides the text layer.
 function listShown(): boolean {
@@ -1026,6 +1079,7 @@ function enter(state: GameState): GameState {
   }
   if (!opensDaily(state, today)) {
     const next = pressEnter(state, giveUpOnScreen);
+    if (next.kind === 'joinLobby' && state.kind === 'menu' && !lobbyChannels) return joinLobbyAt('', 'unavailable');
     return next.kind === 'createLobby' && state.kind === 'menu' ? { ...next, draft: { ...lobbyDraft } } : next;
   }
   latestDaily();
@@ -1095,7 +1149,7 @@ function garageRowUnder(event: MouseEvent) {
   return layout && cell ? garageRowAt(layout, cell.column, cell.row) : null;
 }
 canvas.addEventListener('mousemove', (event) => {
-  if (!listShown()) return;
+  if (!listShown() || gameState.kind === 'joinLobby') return;
   const entry =
     gameState.kind === 'settings'
       ? (settingUnder(event)?.index ?? null)
@@ -1110,6 +1164,7 @@ canvas.addEventListener('mousemove', (event) => {
 // pointer; elsewhere it captures it.
 trackMouse(canvas, (event) => {
   if (!listShown()) return !hasList(gameState);
+  if (gameState.kind === 'joinLobby') return false;
   if (gameState.kind === 'settings') {
     const setting = settingUnder(event);
     if (setting) applySettingsChange(settingsClick(gameState, shownPlayerSettings(), setting.index, setting.offset));
@@ -1190,6 +1245,46 @@ function applySettingsChange({ screen, settings: next, toggleFullscreen: fullscr
   if (shouldBlip(previous, next, audioTuning)) audio.blip();
   changeState(leave ? pressEscape(gameState) : { ...gameState, ...screen });
 }
+function applyJoinLobbyChange({ screen, leave, join }: JoinLobbyChange) {
+  if (gameState.kind !== 'joinLobby') return;
+  if (leave) return changeState(pressEscape(gameState));
+  if (join && !lobbyChannels) return changeState({ ...gameState, ...screen, status: 'unavailable' });
+  if (join) openLobby('guest', join);
+  changeState({ ...gameState, ...screen });
+}
+// What the lobby's session says, applied to the game state: a guest's join leads to its city, a guest's lobby that
+// ended back to the join screen saying why, a change of the host's settings to its city built again.
+function updateLobby() {
+  if (!lobbySession || !lobbyChanged) return;
+  lobbyChanged = false;
+  const view = lobbySession.view();
+  if (view.role !== 'guest') return;
+  const ended = GUEST_ENDS.includes(view.status as GuestStatus) ? (view.status as Exclude<GuestStatus, 'joining' | 'joined' | 'reconnecting'>) : null;
+  const guest = gameState.kind === 'joinLobby' || gameState.kind === 'lobby' || (gameState.kind === 'loading' && gameState.mode === 'joinedLobby');
+  if (!guest) return;
+  if (ended) {
+    leaveLobby();
+    return changeState(joinLobbyAt(view.code, ended));
+  }
+  if (!view.settings || view.status !== 'joined') return;
+  const built = gameState.kind === 'joinLobby' ? null : serialiseLobbySettings(gameState.kind === 'lobby' ? gameState.settings : (gameState as { settings: LobbySettings }).settings);
+  if (view.settingsText !== built) changeState(loadingJoinedLobby(view.code, view.settings));
+}
+const LOBBY_STATUS_TEXT: Partial<Record<LobbyStatus, string>> = { connecting: 'connecting...', reconnecting: 'reconnecting', unavailable: 'offline' };
+// A made-up lobby for shots (members=; the player alone without it).
+let shotLobby: LobbyView | null = null;
+function lobbyHudValues(state: Extract<GameState, { kind: 'lobby' }>): LobbyHudValues {
+  if (urlParams.shot) shotLobby ??= sampleLobby(state.code, state.settings, urlParams.members ?? 1, runNickname(playerSettings.nickname));
+  const view = shotLobby ?? lobbySession?.view();
+  if (!view) return { code: state.code, players: 1, status: 'offline' };
+  return {
+    code: view.code,
+    players: view.members.length,
+    status: LOBBY_STATUS_TEXT[view.status] ?? null,
+    names: view.members.map((member) => ({ nickname: member.nickname, host: member.role === 'host', you: member.peer === view.self })),
+  };
+}
+let lobbyNames = false; // the panel's names shown: a change of its size redraws the text layer
 function applyCreateLobbyChange({ screen, leave, create }: CreateLobbyChange) {
   if (gameState.kind !== 'createLobby') return;
   if (leave) return changeState(pressEscape(gameState));
@@ -1202,8 +1297,8 @@ function applyCreateLobbyChange({ screen, leave, create }: CreateLobbyChange) {
 window.addEventListener(
   'keydown',
   (event) => {
-    if ((gameState.kind !== 'settings' && gameState.kind !== 'createLobby') || !listShown() || devMenu.isOpen()) return;
-    const editing = gameState.editing !== null;
+    if ((gameState.kind !== 'settings' && gameState.kind !== 'createLobby' && gameState.kind !== 'joinLobby') || !listShown() || devMenu.isOpen()) return;
+    const editing = gameState.kind === 'joinLobby' || gameState.editing !== null; // the code field always types
     const outcome = modifiedKeyOutcome(editing, event);
     if (outcome === 'browser') return;
     const key = outcome === 'read' ? settingsKeyFromEvent(event.code, event.key, editing) : null;
@@ -1211,7 +1306,8 @@ window.addEventListener(
     event.preventDefault();
     event.stopImmediatePropagation();
     if (!key || (event.repeat && (key === 'enter' || key === 'escape'))) return;
-    if (gameState.kind === 'createLobby') applyCreateLobbyChange(createLobbyKey(gameState, key));
+    if (gameState.kind === 'joinLobby') applyJoinLobbyChange(joinLobbyKey(gameState, key));
+    else if (gameState.kind === 'createLobby') applyCreateLobbyChange(createLobbyKey(gameState, key));
     else applySettingsChange(settingsKey(gameState, shownPlayerSettings(), key));
   },
   { capture: true },
@@ -1256,6 +1352,7 @@ function frame(timeMs: number) {
   framesDrawn++;
   const dt = heldTick === null ? capFrameSeconds(Math.max(0, timeMs - previousTimeMs) / 1000) : 0;
   previousTimeMs = Math.max(previousTimeMs, timeMs);
+  updateLobby();
   const frameImpact: { hardest: Impact | null } = { hardest: null };
   if (heldTick === null) advanceClock(clock, dt, () => {
     carInput = settings.movement === Movement.Car && (gameState.kind === 'race' || gameState.kind === 'lobby') ? readCarInput() : NO_INPUT;
@@ -1357,14 +1454,21 @@ function frame(timeMs: number) {
       drawGarageScreen(hud, { selected: gameState.selected, settings: playerSettings });
     } else if (gameState.kind === 'createLobby') {
       drawCreateLobbyScreen(hud, gameState);
+    } else if (gameState.kind === 'joinLobby') {
+      drawJoinLobbyScreen(hud, gameState);
     } else if (gameState.kind === 'settings') {
       drawSettingsScreen(hud, { screen: gameState, settings: shownPlayerSettings(), fullscreen: isFullscreen() });
     } else {
+      const lobby = gameState.kind === 'lobby' ? lobbyHudValues(gameState) : undefined;
+      if (lobby && namesShown(lobby) !== lobbyNames) {
+        lobbyNames = namesShown(lobby);
+        hud.clear();
+      }
       const questionDrawn = drawHud(hud, {
         speed: Math.hypot(drawnCar.velocityX, drawnCar.velocityZ),
         topSpeed: world.carSettings.topSpeed,
         minimap: { minimap, car: drawnCar },
-        lobby: gameState.kind === 'lobby' ? { code: gameState.code, players: 1 } : undefined,
+        lobby,
         race: world.race
           ? {
               race: world.race,

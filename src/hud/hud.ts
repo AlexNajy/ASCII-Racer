@@ -1,7 +1,7 @@
 import { raceTicks, type Race } from '../game/race.ts';
 import { blockRows } from './blockFont.ts';
 import type { Guidance } from './guidance.ts';
-import { drawLobbyPanel, lobbyPanelSize, type LobbyHudValues } from './lobbyHud.ts';
+import { drawLobbyPanel, lobbyPanelSize, withoutNames, type LobbyHudValues } from './lobbyHud.ts';
 import { drawMinimap, fitMinimap, type Minimap, type MinimapCar } from './minimap.ts';
 import {
   ARROW_PANEL_HEIGHT,
@@ -207,9 +207,12 @@ export function drawHud(grid: TextGrid, { speed, topSpeed, minimap, race, lobby 
       }
     }
     if (race) elements.push(...raceElements(grid, race, elements.map(({ rect }) => rect)));
-    if (lobby) {
-      const rect = { left: MARGIN, top: MARGIN, ...lobbyPanelSize(lobby) };
-      if (inside(grid, rect) && elements.every((other) => apart(rect, other.rect))) elements.push({ rect, draw: () => drawLobbyPanel(grid, rect.left, rect.top, lobby) });
+    // With the names if they fit, else without.
+    for (const values of lobby ? [lobby, withoutNames(lobby)] : []) {
+      const rect = { left: MARGIN, top: MARGIN, ...lobbyPanelSize(values) };
+      if (!inside(grid, rect) || !elements.every((other) => apart(rect, other.rect))) continue;
+      elements.push({ rect, draw: () => drawLobbyPanel(grid, rect.left, rect.top, values) });
+      break;
     }
   }
   const question = race?.giveUp === undefined ? null : questionPlace(grid, elements.map(({ rect }) => rect));

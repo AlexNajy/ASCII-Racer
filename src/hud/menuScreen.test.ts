@@ -34,7 +34,7 @@ describe('main menu screen', () => {
     expect(line(grid, layout.entryRows[1])).not.toContain('>');
   });
 
-  it('marks the selected entry with bright yellow markers, the label grey when not built', () => {
+  it('marks the selected entry with bright yellow markers and label', () => {
     const grid = new TextGrid(...DEFAULT_GRID);
     const layout = menuLayout(...DEFAULT_GRID)!;
     const at = (index: number, offset: number) => grid.get(layout.listLeft + 1 + offset, layout.entryRows[index])!.color;
@@ -47,8 +47,9 @@ describe('main menu screen', () => {
     expect(line(grid, layout.entryRows[2])).toMatch(/> join lobby +</);
     expect(line(grid, layout.entryRows[1])).not.toContain('>');
     expect(at(2, marker)).toBe(0xffd070);
-    expect(at(2, label)).toBe(unselected);
-    expect(at(1, label)).not.toBe(built);
+    expect(at(2, label)).toBe(0xffd070);
+    expect(at(1, label)).toBe(unselected);
+    expect(built).toBe(0xffd070);
     drawMenuScreen(grid, 1);
     expect(at(1, marker)).toBe(0xffd070);
     expect(at(1, label)).toBe(0xffd070);

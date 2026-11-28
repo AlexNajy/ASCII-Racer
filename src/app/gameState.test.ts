@@ -28,6 +28,9 @@ import {
   SETTINGS,
   CREATE_LOBBY,
   hostLobby,
+  guestLobby,
+  joinLobbyAt,
+  loadingJoinedLobby,
   loadingLobby,
   RESULTS_OPTIONS,
   selectEntry,
@@ -37,6 +40,7 @@ import { entryEnabled, FIRST_ENTRY, MENU_ENTRIES, screenEntry } from './mainMenu
 import { SETTINGS_ROWS } from './settingsMenu.ts';
 import { createLobbyScreen, LOBBY_ROWS } from './createLobbyMenu.ts';
 import { defaultLobbySettings } from '../game/lobbySettings.ts';
+import { carSettingsFor, DAILY_CAR_SETTINGS } from './flow.ts';
 
 const route = generateRoute(roadGraph(generateCity({ ...DEFAULT_CITY_SETTINGS })), 1);
 const other = generateRoute(roadGraph(generateCity({ ...DEFAULT_CITY_SETTINGS, seed: 2 })), 2);
@@ -154,7 +158,7 @@ describe('game state', () => {
     expect(FIRST_ENTRY).toBe(0);
     expect(MENU).toEqual({ kind: 'menu', selected: 0 });
     expect(UNLIMITED_MENU).toEqual({ kind: 'menu', selected: 1 });
-    expect(MENU_ENTRIES.map((_, i) => entryEnabled(i))).toEqual([true, true, false, true, true, true]);
+    expect(MENU_ENTRIES.map((_, i) => entryEnabled(i))).toEqual([true, true, true, true, true, true]);
   });
 
   it('moves the selection up and down, wrapping round at both ends', () => {
@@ -359,11 +363,28 @@ describe('lobby states', () => {
     expect(afterTick(opened, null, 1000)).toBe(opened);
   });
 
-  it('keeps join lobby dimmed', () => {
+  it('join lobby opens its screen; Esc there or as a guest goes back to it on the menu', () => {
     const join = MENU_ENTRIES.findIndex((e) => e.label === 'join lobby');
-    expect(entryEnabled(join)).toBe(false);
-    const dimmed: GameState = { kind: 'menu', selected: join };
-    expect(pressEnter(dimmed)).toBe(dimmed);
+    expect(entryEnabled(join)).toBe(true);
+    expect(pressEnter({ kind: 'menu', selected: join })).toEqual({ kind: 'joinLobby', code: '', status: null });
+    const screen = joinLobbyAt('ABC234', 'joining');
+    expect(pressEnter(screen)).toBe(screen);
+    expect(moveSelection(screen, 1)).toBe(screen);
+    expect(pressEscape(screen)).toEqual({ kind: 'menu', selected: join });
+    const settings = defaultLobbySettings(5);
+    expect(pressEscape(guestLobby('ABC234', settings))).toEqual({ kind: 'menu', selected: join });
+    expect(pressEscape(hostLobby('ABC234', settings))).toEqual({ kind: 'menu', selected: MENU_ENTRIES.findIndex((e) => e.label === 'create lobby') });
+  });
+
+  it("a joined lobby's loading builds from the host's settings and drives with the fixed car", () => {
+    const settings = defaultLobbySettings(5);
+    const state = loadingJoinedLobby('ABC234', settings);
+    expect(state).toEqual({ kind: 'loading', mode: 'joinedLobby', code: 'ABC234', settings });
+    expect(loaded(state, null)).toEqual({ kind: 'menu', selected: MENU_ENTRIES.findIndex((e) => e.label === 'join lobby') });
+    expect(pressEnter(state)).toBe(state);
+    expect(pressEscape(state)).toBe(state);
+    expect(carSettingsFor(state, { ...DAILY_CAR_SETTINGS, topSpeed: 1 })).toBe(DAILY_CAR_SETTINGS);
+    expect(carSettingsFor(guestLobby('ABC234', settings), { ...DAILY_CAR_SETTINGS, topSpeed: 1 })).toBe(DAILY_CAR_SETTINGS);
   });
 
   it('drops a seed being typed on Escape before leaving', () => {

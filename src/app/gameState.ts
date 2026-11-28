@@ -5,6 +5,7 @@ import { FIRST_ENTRY, isMenuScreen, MENU_ENTRIES, screenEntry, wrapEntry, type M
 import type { LobbySettings } from '../game/lobbySettings.ts';
 import { createLobbyScreen, selectLobbyRow, wrapLobbyRow, type CreateLobbyScreen, type LobbyDraft } from './createLobbyMenu.ts';
 import { GARAGE_ROWS, wrapGarageRow } from './garageMenu.ts';
+import { joinLobbyScreen, type JoinLobbyScreen, type JoinStatus } from './joinLobbyMenu.ts';
 import { selectSettingsRow, wrapSettingsRow, type SettingsScreen } from './settingsMenu.ts';
 
 // App flow, not simulation: which screen the game is on. Plain data and pure transitions; main.ts does what a
@@ -31,10 +32,13 @@ export type GameState =
   | ({ kind: 'settings' } & SettingsScreen)
   | { kind: 'garage'; selected: number } // index into GARAGE_ROWS
   | ({ kind: 'createLobby' } & CreateLobbyScreen)
-  // The host in the lobby's city, driving freely. `code` and `settings` are what other players are told.
-  | { kind: 'lobby'; role: 'host'; code: string; settings: LobbySettings }
+  | ({ kind: 'joinLobby' } & JoinLobbyScreen)
+  // In the lobby's city, driving freely: the host (`code` and `settings` are what other players are told) or a guest
+  // (the host's settings as last built; a change of them goes through the loading state again).
+  | { kind: 'lobby'; role: 'host' | 'guest'; code: string; settings: LobbySettings }
   | { kind: 'loading'; mode: 'unlimited' } // a new city and route being made for an unlimited race
   | { kind: 'loading'; mode: 'lobby'; draft: LobbyDraft } // the lobby's city being built; a random seed is picked then
+  | { kind: 'loading'; mode: 'joinedLobby'; code: string; settings: LobbySettings } // a joined lobby's city, from its host's settings
   | { kind: 'loading'; mode: 'daily'; day: number; route: Route }; // the day's city being built for its route
 
 export type GameStateKind = GameState['kind'];
@@ -47,7 +51,8 @@ export const MENU: GameState = { kind: 'menu', selected: FIRST_ENTRY };
 export const SETTINGS: GameState = { kind: 'settings', selected: 0, editing: null };
 export const GARAGE: GameState = { kind: 'garage', selected: 0 };
 export const CREATE_LOBBY: GameState = { kind: 'createLobby', ...createLobbyScreen() };
-const SCREEN_STATES: Record<MenuScreen, GameState> = { garage: GARAGE, settings: SETTINGS, createLobby: CREATE_LOBBY };
+export const JOIN_LOBBY: GameState = { kind: 'joinLobby', ...joinLobbyScreen() };
+const SCREEN_STATES: Record<MenuScreen, GameState> = { garage: GARAGE, settings: SETTINGS, createLobby: CREATE_LOBBY, joinLobby: JOIN_LOBBY };
 
 // The menu with the entry of a screen or race mode selected, for coming back from it.
 export function menuAt(entry: MenuScreen | RaceMode): GameState {
@@ -93,6 +98,19 @@ export function hostLobby(code: string, settings: LobbySettings): GameState {
   return { kind: 'lobby', role: 'host', code, settings };
 }
 
+export function guestLobby(code: string, settings: LobbySettings): GameState {
+  return { kind: 'lobby', role: 'guest', code, settings };
+}
+
+export function loadingJoinedLobby(code: string, settings: LobbySettings): GameState {
+  return { kind: 'loading', mode: 'joinedLobby', code, settings };
+}
+
+// The join screen showing how a join (or the lobby it led to) ended, with its code.
+export function joinLobbyAt(code: string, status: JoinStatus | null): GameState {
+  return { kind: 'joinLobby', ...joinLobbyScreen(code, status) };
+}
+
 export function loadingDaily(day: number, route: Route): GameState {
   return { kind: 'loading', mode: 'daily', day, route };
 }
@@ -102,6 +120,7 @@ export function loadingDaily(day: number, route: Route): GameState {
 export function loaded(state: GameState, route: Route | null): GameState {
   if (state.kind !== 'loading') return state;
   if (state.mode === 'lobby') return menuAt('createLobby'); // a lobby needs no route: hostLobby is its way out of loading
+  if (state.mode === 'joinedLobby') return menuAt('joinLobby'); // and guestLobby a joined one's
   if (state.mode === 'daily') return route ? preRace(state.day, route) : MENU;
   return route ? race(state.mode, route) : menuAt('unlimited');
 }
@@ -177,6 +196,7 @@ export function pressEnter(state: GameState, canAsk = true): GameState {
     case 'garage': // Left and Right change the car, Enter nothing
     case 'settings': // its keys are settingsKey's
     case 'createLobby': // its keys are createLobbyKey's
+    case 'joinLobby': // and joinLobbyKey's
     case 'lobby':
     case 'loading':
       return state;
@@ -205,8 +225,10 @@ export function pressEscape(state: GameState, canAsk = true): GameState {
       return state.editing ? { ...state, editing: null } : menuAt('settings');
     case 'createLobby':
       return state.editing ? { ...state, editing: null } : menuAt('createLobby');
-    case 'lobby': // the lobby closes; no question asked yet
-      return menuAt('createLobby');
+    case 'joinLobby': // a join on its way is cancelled
+      return menuAt('joinLobby');
+    case 'lobby': // the host's lobby closes, a guest leaves it; no question asked yet
+      return menuAt(state.role === 'host' ? 'createLobby' : 'joinLobby');
     case 'race':
       if (state.mode === 'unlimited') return menuAt('unlimited');
       if (state.finished !== null) return dailyResults(state.day, state.finished);

@@ -20,7 +20,7 @@ const EYE = 1.2;
 // headlights) is in the fly camera's pictures too, so every shot from before races existed has it.
 // gate: the race's next gate, so a later gate shows lit; the number of gates finishes the race at the held tick.
 // car: 'x,z,quarterTurns' puts the car there once the race has started (quarter turns left of north).
-// state: the game state the shot starts in ('menu', 'race', 'results', 'settings', 'garage', 'createlobby', 'lobby'
+// state: the game state the shot starts in ('menu', 'race', 'results', 'settings', 'garage', 'createlobby', 'joinlobby', 'lobby'
 // (its code is fixed under shot), 'loading', which holds the loading line, and the daily's 'daily' (pre-race), 'dailyrace', 'dailyresults'); 'race' when not given.
 // day: the daily's day for its states, in place of the seed (its city is the day's).
 // dnf: with 'dailyresults', the try did not finish; next: seconds to the next daily on the pinned clock;
@@ -28,7 +28,9 @@ const EYE = 1.2;
 // board: with 'dailyresults', a made-up leaderboard of that many finished runs.
 // entry: the menu entry selected (0 is the first), with state 'results' the finish screen's option, 'dailyresults'
 // its entry (0 share, 1 menu), 'settings', 'garage' and 'createlobby' the row.
-// edit: with state 'settings', the nickname being typed; with 'createlobby', the seed's digits.
+// edit: with state 'settings', the nickname being typed; with 'createlobby', the seed's digits; with 'joinlobby', the code.
+// joinstatus: with 'joinlobby', the status line (joining, notFound, full, versionMismatch, unavailable, closed).
+// members: with 'lobby', a made-up lobby of that many players (the player hosting).
 // blocks: blocks per side of the city; viewport: [width, height] of the window instead of 1600 × 900.
 // shape, color: the car's body shape and colour instead of the default red coupe.
 // Positions are for the default seed's city (seed 1); with another seed the same spots show something else.
@@ -93,6 +95,13 @@ const SHOTS = [
   { name: 'create-lobby-glyph16', camera: null, mode: 'glyphs', tick: 5400, state: 'createlobby', entry: 5, cell: 16, viewport: [640, 400] },
   { name: 'lobby-large-city', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', blocks: 10, drive: true },
   { name: 'lobby-small-city', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', blocks: 6, drive: true },
+  { name: 'join-lobby', camera: null, mode: 'glyphs', tick: 5400, state: 'joinlobby', edit: 'SHW2' },
+  { name: 'join-lobby-joining', camera: null, mode: 'glyphs', tick: 5400, state: 'joinlobby', edit: 'SHW242', joinstatus: 'joining' },
+  { name: 'join-lobby-closed', camera: null, mode: 'glyphs', tick: 5400, state: 'joinlobby', edit: 'SHW242', joinstatus: 'closed' },
+  { name: 'join-lobby-glyph16', camera: null, mode: 'glyphs', tick: 5400, state: 'joinlobby', edit: 'SHW242', joinstatus: 'notFound', cell: 16, viewport: [640, 400] },
+  { name: 'lobby-members', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', drive: true, members: 5 },
+  { name: 'lobby-members-full', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', drive: true, members: 8, viewport: [1280, 720] },
+  { name: 'lobby-members-small', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', drive: true, members: 8, viewport: [800, 500] },
   { name: 'loading', camera: null, mode: 'glyphs', tick: 300, state: 'loading' },
   // Day 329 (seed 424449): 10 gates, 1800 m. The flyover's marker runs the route in about 8 s, so 300 and 420 show
   // it in two places.
@@ -182,6 +191,8 @@ try {
     if (shot.car) query.set('car', shot.car);
     if (shot.entry !== undefined) query.set('entry', String(shot.entry));
     if (shot.edit !== undefined) query.set('edit', shot.edit);
+    if (shot.joinstatus) query.set('joinstatus', shot.joinstatus);
+    if (shot.members !== undefined) query.set('members', String(shot.members));
     if (shot.shape) query.set('shape', shot.shape);
     if (shot.color) query.set('color', shot.color);
     try {

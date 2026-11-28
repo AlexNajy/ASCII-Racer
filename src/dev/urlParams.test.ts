@@ -5,7 +5,7 @@ import { CELL_WIDTH_MAX, CELL_WIDTH_MIN } from './menu.ts';
 
 describe('parseUrlParams', () => {
   it('is a no-op without parameters', () => {
-    expect(parseUrlParams('')).toEqual({ seed: null, blocks: null, day: null, renderMode: null, camera: null, tick: null, shot: false, drive: false, replay: false, hud: null, cellWidth: null, race: true, gate: null, car: null, state: 'menu', dnf: false, next: null, giveUp: false, board: null, entry: null, edit: null, shape: null, color: null, audioDebug: false, dailyStorage: true });
+    expect(parseUrlParams('')).toEqual({ seed: null, blocks: null, day: null, renderMode: null, camera: null, tick: null, shot: false, drive: false, replay: false, hud: null, cellWidth: null, race: true, gate: null, car: null, state: 'menu', dnf: false, next: null, giveUp: false, board: null, entry: null, edit: null, joinStatus: null, members: null, shape: null, color: null, lobbyDebug: false, audioDebug: false, dailyStorage: true });
   });
 
   it('reads blocks as a whole number from 3 to 14, never with a daily state', () => {
@@ -278,5 +278,21 @@ describe('parseUrlParams', () => {
     expect(() => parseUrlParams(`?cell=${CELL_WIDTH_MAX + 1}`)).toThrow();
     expect(() => parseUrlParams('?cell=7.5')).toThrow();
     expect(() => parseUrlParams('?cell=')).toThrow();
+  });
+
+  it('reads the join screen, its code and status, and a made-up lobby for shots', () => {
+    expect(parseUrlParams('?state=joinlobby').state).toBe('joinLobby');
+    const join = parseUrlParams('?state=joinlobby&edit=ABC2&joinstatus=notFound');
+    expect([join.edit, join.joinStatus]).toEqual(['ABC2', 'notFound']);
+    for (const bad of ['?state=joinlobby&edit=abc', '?state=joinlobby&edit=ABC2345', '?state=joinlobby&edit=AB0', '?state=joinlobby&joinstatus=lost', '?joinstatus=full']) {
+      expect(() => parseUrlParams(bad), bad).toThrow();
+    }
+    expect(parseUrlParams('?state=lobby&members=5').members).toBe(5);
+    for (const bad of ['?members=3', '?state=lobby&members=0', '?state=lobby&members=9', '?state=lobby&members=2.5']) expect(() => parseUrlParams(bad), bad).toThrow();
+  });
+
+  it('types the create screen\'s seed only on its row', () => {
+    expect(parseUrlParams('?state=createlobby&edit=12&entry=0').edit).toBe('12');
+    expect(() => parseUrlParams('?state=createlobby&edit=12&entry=2')).toThrow();
   });
 });
