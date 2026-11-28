@@ -192,7 +192,7 @@ npm run backend:stop   # stop it
   - [x] Minimap scale for large cities: a smaller cell count per block when the map would cover more than about a third of the screen height (10×10 cities on laptop screens)
   - [x] Create lobby screen: settings, generated city, lobby code
   - [x] Join lobby screen and lobby presence over Supabase Realtime
-  - [ ] WebRTC data channels between players, signalled through the lobby
+  - [x] WebRTC data channels between players, signalled through the lobby
   - [ ] Other players' cars: garage look and nickname, driven from their inputs
   - [ ] Car against car collisions in the simulation
   - [ ] Rollback: late inputs rewind and replay the simulation, tested headless with simulated delay and loss

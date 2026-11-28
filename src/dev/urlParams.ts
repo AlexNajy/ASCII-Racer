@@ -39,7 +39,7 @@ export interface UrlParams {
   members: number | null; // with state=lobby under shot: a made-up lobby of this many players
   shape: CarShape | null; // the car's body shape instead of the stored one
   color: string | null; // the car's colour (a CAR_COLORS id) instead of the stored one
-  lobbyDebug: boolean; // lobby=debug: window.lobbyDebug() gives the game state's kind and the lobby session's view, for headless checks
+  lobbyDebug: boolean; // lobby=debug: window.lobbyDebug() gives the game state, the lobby session's view and the peer mesh's links and test counts, window.lobbyMeshDebug its test hooks, for headless checks
   audioDebug: boolean; // audio=debug: window.audioDebug.stats() reads the audio graph (state, master gain, nodes, level)
   dailyStorage: boolean; // whether this load may read and write the daily's try in storage (dailyStorageAllowed)
 }

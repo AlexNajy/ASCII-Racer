@@ -4,7 +4,7 @@ import { createRace } from '../game/race.ts';
 import { roadGraph } from '../game/roadGraph.ts';
 import { generateRoute } from '../game/route.ts';
 import { drawHud } from './hud.ts';
-import { drawLobbyPanel, lobbyLines, lobbyPanelSize, nameLine, namesShown } from './lobbyHud.ts';
+import { drawLobbyPanel, linkText, lobbyLines, lobbyPanelSize, nameLine, namesShown } from './lobbyHud.ts';
 import { createMinimap } from './minimap.ts';
 import { TextGrid } from './textGrid.ts';
 
@@ -66,6 +66,32 @@ describe('lobby panel with members', () => {
     expect(grid.get(2, 1 + size.height - 1)!.background).toBe(false);
     grid.dirty = false;
     drawLobbyPanel(grid, 1, 1, crowded);
+    expect(grid.dirty).toBe(false);
+  });
+
+  it("shows each other member's link where the player's row says you, in the same rectangle", () => {
+    expect(linkText({ state: 'connecting', rtt: null })).toBe('...');
+    expect(linkText({ state: 'open', rtt: 23.4 })).toBe('23ms');
+    expect(linkText({ state: 'open', rtt: null })).toBe('open');
+    expect(linkText({ state: 'open', rtt: 5_000 })).toBe('999ms');
+    expect(linkText({ state: 'failed', rtt: null })).toBe('no link');
+    const linked = {
+      ...crowded,
+      names: [
+        { ...names[0], link: { state: 'open' as const, rtt: 41 } },
+        { ...names[1], link: { state: 'open' as const, rtt: 99 } }, // the player's own: never shown
+        { ...names[2], link: { state: 'failed' as const, rtt: null } },
+      ],
+    };
+    expect(lobbyPanelSize(linked)).toEqual(lobbyPanelSize(crowded));
+    const grid = new TextGrid(60, 30);
+    drawLobbyPanel(grid, 1, 1, linked);
+    const rows = Array.from({ length: 6 }, (_, y) => line(grid, 1 + y));
+    expect(rows[3]).toContain('| hosty        host 41ms    |');
+    expect(rows[4]).toContain('| anon              you     |');
+    expect(rows[5]).toContain('| longnickname      no link |');
+    grid.dirty = false;
+    drawLobbyPanel(grid, 1, 1, linked);
     expect(grid.dirty).toBe(false);
   });
 

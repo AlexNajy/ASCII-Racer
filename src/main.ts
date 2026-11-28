@@ -43,7 +43,10 @@ import { lobbyTransport } from './app/lobbyChannelBrowser.ts';
 import { peerIdFrom } from './app/lobbyMember.ts';
 import { GUEST_ENDS, LobbySession, type GuestStatus, type LobbyStatus, type LobbyView } from './app/lobbySession.ts';
 import { joinLobbyKey, type JoinLobbyChange } from './app/joinLobbyMenu.ts';
-import { sampleLobby } from './dev/sampleLobby.ts';
+import { sampleLinks, sampleLobby } from './dev/sampleLobby.ts';
+import { meshDebug } from './dev/meshDebug.ts';
+import { PeerMesh, type PeerLink } from './app/peerMesh.ts';
+import { browserConnections, webRtcAvailable } from './app/peerMeshBrowser.ts';
 import { SIMULATION_VERSION } from './game/version.ts';
 import {
   dailyTry,
@@ -510,6 +513,10 @@ const lobbyPeer = peerIdFrom(() => crypto.getRandomValues(new Uint32Array(1))[0]
 const lobbyChannels = backendBrowser && lobbyTransport(backendBrowser.client, lobbyPeer);
 let lobbySession: LobbySession | null = null;
 let lobbyChanged = false; // the session's view changed; read in the frame loop
+// The direct links to the other members, with the session; none without WebRTC.
+let lobbyMesh: PeerMesh | null = null;
+let meshEpoch = 0;
+const lobbyMeshDebug = urlParams.lobbyDebug ? meshDebug() : null;
 function openLobby(role: 'host' | 'guest', code: string, settings?: LobbySettings) {
   leaveLobby();
   if (!lobbyChannels) return;
@@ -522,17 +529,46 @@ function openLobby(role: 'host' | 'guest', code: string, settings?: LobbySetting
     self: { peer: lobbyPeer, nickname: runNickname(playerSettings.nickname), shape: playerSettings.carShape, color: playerSettings.carColor, version: SIMULATION_VERSION },
     changed: () => {
       lobbyChanged = true;
+      queueMicrotask(meshMembers); // not in the frame loop: a hidden tab's frames stop
     },
+    broadcast: (event: string, payload: unknown) => lobbyMesh?.signal(event, payload),
   };
-  lobbySession = role === 'host' ? LobbySession.host(deps, code, settings!) : LobbySession.guest(deps, code);
+  const session = role === 'host' ? LobbySession.host(deps, code, settings!) : LobbySession.guest(deps, code);
+  lobbySession = session;
+  if (!webRtcAvailable()) return;
+  meshEpoch = Math.max(Date.now(), meshEpoch + 1);
+  lobbyMesh = new PeerMesh({
+    self: lobbyPeer,
+    epoch: meshEpoch,
+    connect: browserConnections(lobbyMeshDebug?.faults),
+    send: (event, payload) => session.send(event, payload),
+    timer: backendBrowser!.timer,
+    now: () => performance.now(),
+    random: randomUnit,
+  });
+  lobbyMeshDebug?.attach(lobbyMesh);
+}
+// The mesh follows the session's members; a guest still joining has none yet, an ended session none.
+function meshMembers() {
+  if (!lobbySession || !lobbyMesh) return;
+  const view = lobbySession.view();
+  if (view.status === 'joining') return;
+  lobbyMesh.members(GUEST_ENDS.includes(view.status as GuestStatus) ? [] : view.members);
 }
 function leaveLobby() {
+  lobbyMesh?.close();
+  lobbyMesh = null;
+  lobbyMeshDebug?.attach(null);
   lobbySession?.leave();
   lobbySession = null;
 }
 window.addEventListener('pagehide', leaveLobby);
-if (urlParams.lobbyDebug) {
-  (window as unknown as { lobbyDebug: () => object }).lobbyDebug = () => ({ state: gameState, seed: world.citySettings.seed, blocks: world.citySettings.blocksPerSide, view: lobbySession?.view() ?? null });
+if (lobbyMeshDebug) {
+  const debug = lobbyMeshDebug;
+  Object.assign(window, {
+    lobbyDebug: () => ({ state: gameState, seed: world.citySettings.seed, blocks: world.citySettings.blocksPerSide, view: lobbySession?.view() ?? null, mesh: debug.state() }),
+    lobbyMeshDebug: debug,
+  });
 }
 // shape= and color= pick the car as the garage would (saved with the next change unless under shot).
 if (urlParams.shape) playerSettings = { ...playerSettings, carShape: urlParams.shape };
@@ -1273,15 +1309,20 @@ function updateLobby() {
 const LOBBY_STATUS_TEXT: Partial<Record<LobbyStatus, string>> = { connecting: 'connecting...', reconnecting: 'reconnecting', unavailable: 'offline' };
 // A made-up lobby for shots (members=; the player alone without it).
 let shotLobby: LobbyView | null = null;
+let shotLinks: Map<string, PeerLink> | null = null;
 function lobbyHudValues(state: Extract<GameState, { kind: 'lobby' }>): LobbyHudValues {
-  if (urlParams.shot) shotLobby ??= sampleLobby(state.code, state.settings, urlParams.members ?? 1, runNickname(playerSettings.nickname));
+  if (urlParams.shot) {
+    shotLobby ??= sampleLobby(state.code, state.settings, urlParams.members ?? 1, runNickname(playerSettings.nickname));
+    shotLinks ??= sampleLinks(shotLobby);
+  }
   const view = shotLobby ?? lobbySession?.view();
   if (!view) return { code: state.code, players: 1, status: 'offline' };
+  const links = shotLinks ?? lobbyMesh?.peers();
   return {
     code: view.code,
     players: view.members.length,
     status: LOBBY_STATUS_TEXT[view.status] ?? null,
-    names: view.members.map((member) => ({ nickname: member.nickname, host: member.role === 'host', you: member.peer === view.self })),
+    names: view.members.map((member) => ({ nickname: member.nickname, host: member.role === 'host', you: member.peer === view.self, link: links?.get(member.peer) ?? null })),
   };
 }
 let lobbyNames = false; // the panel's names shown: a change of its size redraws the text layer

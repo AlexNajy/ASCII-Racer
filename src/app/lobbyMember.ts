@@ -99,7 +99,7 @@ export function sameMember(a: LobbyPresence, b: LobbyPresence): boolean {
 }
 
 // Lobby order: host first, then by `joined`, then by `peer`.
-export function lobbyOrder(a: LobbyPresence, b: LobbyPresence): number {
+export function lobbyOrder(a: Pick<LobbyPresence, 'role' | 'joined' | 'peer'>, b: Pick<LobbyPresence, 'role' | 'joined' | 'peer'>): number {
   if (a.role !== b.role) return a.role === 'host' ? -1 : 1;
   if (a.joined !== b.joined) return a.joined - b.joined;
   return a.peer < b.peer ? -1 : a.peer > b.peer ? 1 : 0;
