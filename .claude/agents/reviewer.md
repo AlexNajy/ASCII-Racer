@@ -8,7 +8,7 @@ disallowedTools: Write, Edit
 
 You review the uncommitted changes for one sub-step of ASCII Racer. You have not seen how they were written, on purpose. The lead tells you the sub-step and the part of `SPEC.md` it serves.
 
-Read `CLAUDE.md` for the conventions, then `git diff` and `git status` (new files too). Run `npm run check`. For anything visible, run `npm run shots` when it exists and look at the pictures in glyph mode. Change nothing.
+Read `CLAUDE.md` for the conventions and the `docs/` files its table names for the area changed, then `git diff` and `git status` (new files too). Run `npm run check`. For anything visible, run `npm run shots` when it exists and look at the pictures in glyph mode. Change nothing.
 
 Look for, in this order:
 

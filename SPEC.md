@@ -1,6 +1,6 @@
 # Driftle: the finished game
 
-What the game is when it is done. The roadmap in `README.md` is the order it gets built in; `CLAUDE.md` says how the code works and how the loop works. Where this file is silent, pick the simplest thing that fits, and write it under "Decisions made along the way" at the bottom.
+What the game is when it is done. The roadmap in `README.md` is the order it gets built in; `CLAUDE.md` says how the loop works and `docs/` how the code works. Where this file is silent, pick the simplest thing that fits, and write it under "Decisions made along the way" at the bottom.
 
 ## The idea
 

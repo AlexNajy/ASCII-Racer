@@ -473,3 +473,10 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
   - The "Narrow gaps" bug above.
   - Older: the repository and Pages address still say ASCII-Racer; Esc in a daily asks before giving up; a hidden tab pauses a daily race.
 - The Mac: it went to sleep twice overnight despite `caffeinate -i` (it doesn't stop a closed lid), cutting off a builder each time. `caffeinate -i` stopped; OrbStack, started for the local stack, stopped again.
+
+## 2026-11-29: `CLAUDE.md` split into `docs/` (no game change)
+
+- `CLAUDE.md` had grown to 168 000 characters, over Claude Code's 150 000 limit for the file, which is loaded into every session and every subagent. The owner stopped the `/go` that had just started and asked for that to be fixed first; nothing was built.
+- The "How it works today" and "City generation" notes and the three long command notes moved, word for word, into nine files under `docs/` (`rendering`, `simulation`, `city`, `screens`, `sound`, `daily`, `backend`, `lobbies`, `dev`), one sentence per line inside a note. A script checked that every line of the old file is still there. `CLAUDE.md` is now 15 000 characters: stack, commands, architecture, a table of the `docs/` files, a short list of what holds everywhere, conventions and the `/go` rules.
+- Changed rules: the lead updates the notes in the matching `docs/` file after a sub-step, never in `CLAUDE.md` (kept under 30 000 characters); briefs name the `docs/` files to read; the builder and the reviewer read them for the area they touch, and the builder reports what in them is no longer true.
+- Not run: `npm run check` (no code changed). The next `/go` starts where the entry above says: finishing car against car collisions; its notes are in `docs/lobbies.md`.
