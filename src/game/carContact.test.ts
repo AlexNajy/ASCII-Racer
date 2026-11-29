@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { collideCar, COLLISION_RADIUS, COLLISION_REACH, createCar, NEARBY_MARGIN, stepCar, type Car, type Impact } from './car.ts';
 import { CAR_RESTITUTION, carsOverlap, resolveCarContacts, SLIDE_HIT_SPEED } from './carContact.ts';
-import type { Rect } from './city.ts';
+import type { Junction, Rect } from './city.ts';
 import type { Collider } from './collision.ts';
 import { codeInput, inputCode } from './inputLog.ts';
 import {
@@ -39,11 +39,11 @@ const REACHABLE_SPEED = 33; // m/s, far under MAX_LOBBY_SPEED
 // How much deeper into a collider than its own step alone would have left it a car may be pushed by others. On its
 // own a car can already sit inside one: wedged into the car-wide gap between a street light and a building, single
 // player's collideCar leaves it up to half a metre inside (seen in the chaos runs with one car), so depth alone
-// can't be the measure.
-const PENETRATION_EPSILON = 0.01; // m
-// Left between two cars at the end of a tick (worst measured 0.042, chaos seed 3); tunnelling needs 1.8. Measured from
-// SPAWN_EASE_TICKS on, so cars set down overlapping by a test have been eased apart.
-const PAIR_OVERLAP_BOUND = 0.05; // m
+// can't be the measure. Measured over every run here: 0.
+const PENETRATION_EPSILON = 0.002; // m
+// Left between two cars at the end of a tick (worst measured 0.002, 8 cars in the corner); tunnelling needs 1.8.
+// Measured from SPAWN_EASE_TICKS on, so cars set down overlapping by a test have been eased apart.
+const PAIR_OVERLAP_BOUND = 0.03; // m
 const SPAWN_EASE_TICKS = 20;
 
 const templates = new Map<string, LobbyWorld>();
@@ -62,6 +62,32 @@ function freshWorld(settings: LobbySettings = defaultLobbySettings(1), colliders
     previousCars: Array.from({ length: MAX_PLAYERS }, () => null),
     impacts: Array.from({ length: MAX_PLAYERS }, () => null),
   };
+}
+
+const grown = (rect: Rect, by: number): Rect => ({ minX: rect.minX - by, maxX: rect.maxX + by, minZ: rect.minZ - by, maxZ: rect.maxZ + by });
+
+// A world with only the city's colliders in a square round (x, z), in the city's order. collideCar and the contact
+// only take colliders within a few metres of a car's move, so while every car stays LOCAL_MARGIN inside the square
+// it steps exactly as with all of them (the rewind test compares the two), several times faster.
+const LOCAL_MARGIN = 10; // m
+const localSquares = new WeakMap<LobbyWorld, Rect>();
+
+function localWorld(settings: LobbySettings, x: number, z: number, half: number): LobbyWorld {
+  const square: Rect = { minX: x - half, maxX: x + half, minZ: z - half, maxZ: z + half };
+  const { colliders } = freshWorld(settings).city;
+  const world = freshWorld(
+    settings,
+    colliders.filter(({ rect }) => rect.maxX > square.minX && rect.minX < square.maxX && rect.maxZ > square.minZ && rect.minZ < square.maxZ),
+  );
+  localSquares.set(world, grown(square, -LOCAL_MARGIN));
+  return world;
+}
+
+// Whether a car of a local world has left the part of the square where it steps as in the whole city.
+function strayed(world: LobbyWorld): boolean {
+  const square = localSquares.get(world);
+  if (!square) return false;
+  return world.state.cars.some((car) => !!car && !(car.x > square.minX && car.x < square.maxX && car.z > square.minZ && car.z < square.maxZ));
 }
 
 function put(world: LobbyWorld, slot: number, car: Car): Car {
@@ -153,10 +179,11 @@ interface Watch {
   refused: number; // states that didn't round-trip through the binary form
   turned: number; // cars whose heading differs from what their own step gave
   touching: number; // ticks with two cars within 1 cm
+  strayed: number; // ticks with a car of a local world outside its square
 }
 
 function newWatch(): Watch {
-  return { speed: 0, overlap: 0, penetration: -Infinity, deepest: -Infinity, outside: 0, refused: 0, turned: 0, touching: 0 };
+  return { speed: 0, overlap: 0, penetration: -Infinity, deepest: -Infinity, outside: 0, refused: 0, turned: 0, touching: 0, strayed: 0 };
 }
 
 // Steps the world once, checking every invariant on the result.
@@ -208,6 +235,7 @@ function watchedStep(world: LobbyWorld, inputs: Uint8Array, watch: Watch, grid: 
     }
   });
   if (touching) watch.touching++;
+  if (strayed(world)) watch.strayed++;
   const bytes = encodeLobbyState(world.state);
   const decoded = decodeLobbyState(bytes);
   if (!decoded.ok || hashLobbyState(decoded.state) !== hashLobbyState(world.state)) watch.refused++;
@@ -217,6 +245,7 @@ function watchedStep(world: LobbyWorld, inputs: Uint8Array, watch: Watch, grid: 
 function expectSound(watch: Watch): void {
   expect(REACHABLE_SPEED).toBeLessThan(MAX_LOBBY_SPEED / 2);
   expect(watch.refused).toBe(0);
+  expect(watch.strayed).toBe(0);
   expect(watch.turned).toBe(0);
   expect(watch.outside).toBe(0);
   expect(watch.speed).toBeLessThan(REACHABLE_SPEED);
@@ -247,8 +276,6 @@ function box(area: Rect): Collider[] {
     { rect: { minX: area.maxX, maxX: area.maxX + t, minZ: area.minZ, maxZ: area.maxZ }, top: 3 },
   ];
 }
-
-const grown = (rect: Rect, by: number): Rect => ({ minX: rect.minX - by, maxX: rect.maxX + by, minZ: rect.minZ - by, maxZ: rect.maxZ + by });
 
 describe('car contact: one hit', () => {
   it('a mirrored head-on gives mirrored results, exactly across, neither slot favoured', () => {
@@ -498,7 +525,7 @@ describe('car contact: walls win', { timeout: 120000 }, () => {
     let rams = 0;
     for (let angle = 10; angle <= 170; angle += 10) {
       for (const along of [-2, 0, 2]) {
-        const world = freshWorld(settings);
+        const world = localWorld(settings, x0, face, 90);
         const parked = put(world, 0, createCar(x0, face + COLLISION_RADIUS + 1e-3, EAST));
         const turn = (angle * Math.PI) / 180;
         const dx = Math.cos(turn);
@@ -535,21 +562,10 @@ describe('car contact: walls win', { timeout: 120000 }, () => {
     expectSound(watch);
   });
 
-  // Cars homing on a point at full throttle, steering left or right towards it.
-  function homing(world: LobbyWorld, inputs: Uint8Array, x: number, z: number): void {
-    world.state.cars.forEach((car, slot) => {
-      if (!car) return;
-      const fx = -Math.sin(car.heading);
-      const fz = -Math.cos(car.heading);
-      const left = (x - car.x) * fz - (z - car.z) * fx; // to the point, across the nose: positive on the left
-      inputs[slot] = inputCode({ throttle: 1, brake: 0, steer: Math.abs(left) < 0.5 ? 0 : Math.sign(left), drift: 0 });
-    });
-  }
-
   it.each([3, 8])('%i cars driving into the corner pile up outside the walls and settle', (count) => {
-    const world = freshWorld(settings);
     const cornerX = bounds.minX;
     const cornerZ = bounds.minZ;
+    const world = localWorld(settings, cornerX, cornerZ, 60);
     for (let slot = 0; slot < count; slot++) {
       const x = cornerX + 25 + (slot % 3) * 4;
       const z = cornerZ + 4 + Math.floor(slot / 3) * 4; // on the ring road, heading west to the corner
@@ -590,43 +606,74 @@ describe('car contact: walls win', { timeout: 120000 }, () => {
   });
 });
 
-// A line of cars nose to tail driving at a wall, front car first along the line; `order[k]` is the slot of the k-th car.
+// Cars homing on a point at full throttle, steering left or right towards it.
+function homing(world: LobbyWorld, inputs: Uint8Array, x: number, z: number): void {
+  world.state.cars.forEach((car, slot) => {
+    if (!car) return;
+    const fx = -Math.sin(car.heading);
+    const fz = -Math.cos(car.heading);
+    const left = (x - car.x) * fz - (z - car.z) * fx; // to the point, across the nose: positive on the left
+    inputs[slot] = inputCode({ throttle: 1, brake: 0, steer: Math.abs(left) < 0.5 ? 0 : Math.sign(left), drift: 0 });
+  });
+}
+
+// A line of cars nose to tail driving at a wall, front car first along the line; `order[k]` is the slot of the k-th car,
+// and a line of n cars takes the first n.
 const LINE_ORDERS: [string, number[]][] = [
   ['front car in slot 0', [0, 1, 2, 3, 4, 5, 6, 7]],
   ['front car in the last slot', [7, 6, 5, 4, 3, 2, 1, 0]],
   ['shuffled slots', [3, 6, 0, 5, 2, 7, 1, 4]],
 ];
-const LINE_OVERLAP_BOUND = 0.05; // m, between any two cars once the line has met the wall
+const LINE_COUNTS = [2, 3, 4, 5, 6, 7, 8];
+const LINE_OVERLAP_BOUND = 0.01; // m, between any two cars once the line has met the wall (measured 0.0002)
 const LINE_SETTLE_TICKS = 60;
-const LINE_TICKS = 1200;
+const LINE_TICKS = 600; // the first version's lines had sunk 0.1 to 1.8 m into each other by then
+const LINE_LONG_TICKS = 6000;
+const LINE_MET_TICKS = 30; // ticks with two cars touching, at least, for a line that stays pressed together
+const BUILDING_AREA = 40; // m², colliders this big seen from above are buildings
 
-// Drives the line at full throttle for LINE_TICKS and returns the worst overlap after LINE_SETTLE_TICKS, the worst
-// over the first and last halves of that, and how far the front car's centre ends from where it started.
-function pressLine(world: LobbyWorld, order: number[], x: number, z: number, heading: number, gap: number, speed: number): { worst: number; early: number; late: number; touching: number } {
+interface Pressed {
+  worst: number; // the worst overlap after LINE_SETTLE_TICKS
+  early: number; // the worst in the first half of that
+  late: number; // and in the second
+}
+
+// Steps for `ticks`, `steer` setting the inputs first, checking every invariant, and returns the worst overlaps.
+function press(world: LobbyWorld, ticks: number, watch: Watch, grid: ColliderGrid, inside: Rect | null, steer: (inputs: Uint8Array) => void): Pressed {
+  const inputs = lobbyInputs();
+  const result: Pressed = { worst: -Infinity, early: -Infinity, late: -Infinity };
+  for (let t = 0; t < ticks; t++) {
+    steer(inputs);
+    watchedStep(world, inputs, watch, grid, inside);
+    if (t < LINE_SETTLE_TICKS) continue;
+    let worst = -Infinity;
+    const cars = world.state.cars;
+    for (let a = 0; a < MAX_PLAYERS; a++) {
+      for (let b = a + 1; b < MAX_PLAYERS; b++) if (cars[a] && cars[b]) worst = Math.max(worst, carsOverlap(cars[a]!, cars[b]!));
+    }
+    if (t < (ticks + LINE_SETTLE_TICKS) / 2) result.early = Math.max(result.early, worst);
+    else result.late = Math.max(result.late, worst);
+  }
+  result.worst = Math.max(result.early, result.late);
+  return result;
+}
+
+// The line in `order` at full throttle from `speed`, the front car at (x, z); touching for at least `met` ticks.
+function pressLine(world: LobbyWorld, order: number[], x: number, z: number, heading: number, gap: number, speed: number, ticks: number, grid: ColliderGrid, met: number): Pressed {
   const fx = -Math.sin(heading);
   const fz = -Math.cos(heading);
   order.forEach((slot, k) => put(world, slot, moving(x - fx * k * gap, z - fz * k * gap, heading, speed)));
-  const inputs = lobbyInputs().fill(THROTTLE);
-  let early = -Infinity;
-  let late = -Infinity;
-  let touching = 0;
-  for (let t = 0; t < LINE_TICKS; t++) {
-    if (stepLobbyWorld(world, inputs).some((impact) => impact !== null)) touching++;
-    if (t < LINE_SETTLE_TICKS) continue;
-    let worst = -Infinity;
-    for (let a = 0; a < order.length; a++) {
-      for (let b = a + 1; b < order.length; b++) worst = Math.max(worst, carsOverlap(world.state.cars[order[a]!]!, world.state.cars[order[b]!]!));
-    }
-    if (t < (LINE_TICKS + LINE_SETTLE_TICKS) / 2) early = Math.max(early, worst);
-    else late = Math.max(late, worst);
-  }
-  return { worst: Math.max(early, late), early, late, touching };
+  const watch = newWatch();
+  const result = press(world, ticks, watch, grid, null, (inputs) => inputs.fill(THROTTLE));
+  expect(watch.touching).toBeGreaterThanOrEqual(met);
+  expectSound(watch);
+  return result;
 }
 
-// `straight`: the line stays pressed together, each car within a few centimetres of the one ahead (at an angle the
-// cars slide off along the wall and spread out).
-function expectLinePressed(world: LobbyWorld, order: number[], result: { worst: number; early: number; late: number; touching: number }, straight: boolean): void {
-  expect(result.touching).toBeGreaterThan(30);
+// Never deeper than LINE_OVERLAP_BOUND and never deeper later than earlier. `straight`: the line stays pressed together,
+// each car within a few centimetres of the one ahead (at an angle the cars slide off along the wall and spread out, and
+// against the outer wall a long line buckles and ends spread along it).
+function expectLinePressed(world: LobbyWorld, order: number[], result: Pressed, straight: boolean): void {
   expect(result.worst).toBeLessThan(LINE_OVERLAP_BOUND);
   expect(result.late).toBeLessThanOrEqual(Math.max(result.early, 0) + 1e-3);
   if (!straight) return;
@@ -645,25 +692,85 @@ describe('car contact: a line pressed against a wall', { timeout: 120000 }, () =
     ['into a corner', corner, 12, 12, -Math.PI / 4],
   ];
   for (const [name, colliders, x, z, heading] of cases) {
-    for (const [orderName, order] of LINE_ORDERS) {
-      for (const speed of [0, 25]) {
-        it(`8 cars ${name}, ${orderName}, from ${speed} m/s, stay apart and never ratchet`, () => {
-          const world = freshWorld(undefined, colliders);
-          const result = pressLine(world, order, x, z, heading, 4.6, speed);
-          expectLinePressed(world, order, result, heading === NORTH);
-          const grid = new ColliderGrid(colliders);
-          for (const slot of order) expect(grid.penetration(world.state.cars[slot]!)).toBeLessThan(PENETRATION_EPSILON);
-        });
+    const grid = new ColliderGrid(colliders);
+    it(`2 to 8 cars ${name}, in every slot order, stay apart and never ratchet`, () => {
+      // Every count from 25 m/s, the orders taken in turn, and 8 cars from standing in every order.
+      const runs: [number[], number][] = LINE_COUNTS.map((count) => [LINE_ORDERS[count % LINE_ORDERS.length]![1].slice(0, count), 25]);
+      for (const [, order] of LINE_ORDERS) runs.push([order, 0]);
+      for (const [line, speed] of runs) {
+        const world = freshWorld(undefined, colliders);
+        const straight = heading === NORTH;
+        expectLinePressed(world, line, pressLine(world, line, x, z, heading, 4.6, speed, LINE_TICKS, grid, straight ? LINE_MET_TICKS : 1), straight);
       }
-    }
+    });
   }
 
-  it.each(LINE_ORDERS)('8 cars up a street of seed 1 into the north outer wall, %s, stay apart', (_name, order) => {
-    for (const speed of [0, 25]) {
-      const world = freshWorld();
-      const junction = world.city.city.junctions[3]!;
-      const result = pressLine(world, order, junction.x + 3, junction.z + 40, NORTH, 6, speed);
-      expectLinePressed(world, order, result, true);
+  it(`8 cars straight at a wall for ${LINE_LONG_TICKS} ticks never ratchet`, () => {
+    const world = freshWorld(undefined, wall);
+    const order = LINE_ORDERS[2]![1];
+    expectLinePressed(world, order, pressLine(world, order, 0, 12, NORTH, 4.6, 25, LINE_LONG_TICKS, new ColliderGrid(wall), LINE_MET_TICKS), true);
+  });
+
+  // Up the middle street of seed 1 to each side of the outer wall, in the right-hand lane: front car's spot and heading.
+  const settings = defaultLobbySettings(1);
+  const template = freshWorld(settings);
+  const grid = new ColliderGrid(template.city.colliders);
+  const { junctions } = template.city.city;
+  const perRow = Math.round(Math.sqrt(junctions.length));
+  const middle = Math.floor(perRow / 2);
+  const north = junctions[middle]!;
+  const south = junctions[(perRow - 1) * perRow + middle]!;
+  const west = junctions[middle * perRow]!;
+  const east = junctions[middle * perRow + perRow - 1]!;
+  const sides: [string, Junction, number, number, number][] = [
+    ['north', north, north.x + 3, north.z + 40, NORTH],
+    ['east', east, east.x - 40, east.z + 3, EAST],
+    ['south', south, south.x - 3, south.z - 40, Math.PI],
+    ['west', west, west.x + 40, west.z - 3, WEST],
+  ];
+
+  it('2 to 8 cars up a street of seed 1 into every side of the outer wall, in every slot order, stay apart', () => {
+    // Every count, the orders and sides taken in turn, and 8 cars in every order to the north and shuffled to every side.
+    const runs: [number[], (typeof sides)[number]][] = LINE_COUNTS.map((count) => [
+      LINE_ORDERS[count % LINE_ORDERS.length]![1].slice(0, count),
+      sides[count % sides.length]!,
+    ]);
+    for (const [, order] of LINE_ORDERS) runs.push([order, sides[0]!]);
+    for (const side of sides.slice(1)) runs.push([LINE_ORDERS[2]![1], side]);
+    for (const [line, [, junction, x, z, heading]] of runs) {
+      const world = localWorld(settings, junction.x, junction.z, 100);
+      expectLinePressed(world, line, pressLine(world, line, x, z, heading, 6, 25, LINE_TICKS, grid, LINE_MET_TICKS), false);
+    }
+  });
+
+  it(`8 cars up a street of seed 1 into the north outer wall from standing, for ${LINE_LONG_TICKS} ticks, stay apart`, () => {
+    const world = localWorld(settings, north.x, north.z, 100);
+    const order = LINE_ORDERS[2]![1];
+    expectLinePressed(world, order, pressLine(world, order, north.x + 3, north.z + 40, NORTH, 6, 0, LINE_LONG_TICKS, grid, LINE_MET_TICKS), false);
+  });
+
+  it('2 to 8 cars driving into a building of seed 1 pile up against it and never ratchet', () => {
+    // A point a little inside the face of the nearest building to the middle junction.
+    const centre = startJunction(template.city.city);
+    let target = { x: 0, z: 0, distance: Infinity };
+    for (const { rect } of template.city.colliders) {
+      if ((rect.maxX - rect.minX) * (rect.maxZ - rect.minZ) < BUILDING_AREA) continue;
+      const x = Math.min(Math.max(centre.x, rect.minX), rect.maxX);
+      const z = Math.min(Math.max(centre.z, rect.minZ), rect.maxZ);
+      const distance = Math.hypot(x - centre.x, z - centre.z);
+      if (distance < target.distance) target = { x: x + Math.sign(x - centre.x) * 2, z: z + Math.sign(z - centre.z) * 2, distance };
+    }
+    expect(target.distance).toBeLessThan(30);
+    const heading = Math.atan2(centre.x - target.x, centre.z - target.z); // facing the target
+    for (const count of LINE_COUNTS) {
+      const world = localWorld(settings, centre.x, centre.z, 80);
+      const order = LINE_ORDERS[count % LINE_ORDERS.length]![1].slice(0, count);
+      order.forEach((slot, k) => put(world, slot, createCar(centre.x + ((k % 3) - 1) * 4, centre.z + (Math.floor(k / 3) - 1) * 6, heading)));
+      const watch = newWatch();
+      const result = press(world, LINE_TICKS, watch, grid, null, (inputs) => homing(world, inputs, target.x, target.z));
+      expect(watch.touching).toBeGreaterThan(LINE_MET_TICKS);
+      expectSound(watch);
+      expectLinePressed(world, order, result, false);
     }
   });
 });
@@ -790,12 +897,15 @@ describe('car contact: hard hits slide', () => {
 // more than CHAOS_RADIUS from it, so eight cars keep meeting.
 const CHAOS_RADIUS = 40; // m
 const CHAOS_TICKS = 6000;
+const CHAOS_SQUARE = 110; // m from the junction to the sides of the local world's square (cars measured up to 86 m out)
 
 function chaosRun(seed: number, ticks: number, watch: Watch | null): { codes: Uint8Array[]; hashes: number[] } {
-  const world = freshWorld(defaultLobbySettings(seed));
+  const settings = defaultLobbySettings(seed);
+  const { city } = freshWorld(settings).city;
+  const centre = startJunction(city);
+  const world = localWorld(settings, centre.x, centre.z, CHAOS_SQUARE);
   const grid = watch ? new ColliderGrid(world.city.colliders) : null;
-  const inside = grown(world.city.city.bounds, WALL_SETBACK);
-  const centre = startJunction(world.city.city);
+  const inside = grown(city.bounds, WALL_SETBACK);
   for (let slot = 0; slot < MAX_PLAYERS; slot++) {
     const angle = (slot / MAX_PLAYERS) * 2 * Math.PI;
     put(world, slot, createCar(centre.x + Math.cos(angle) * 4, centre.z + Math.sin(angle) * 4, angle));
@@ -805,6 +915,7 @@ function chaosRun(seed: number, ticks: number, watch: Watch | null): { codes: Ui
   const inputs = lobbyInputs();
   const codes: Uint8Array[] = [];
   const hashes: number[] = [];
+  let strays = 0;
   for (let t = 0; t < ticks; t++) {
     world.state.cars.forEach((car, slot) => {
       if (!car) return;
@@ -822,9 +933,13 @@ function chaosRun(seed: number, ticks: number, watch: Watch | null): { codes: Ui
     });
     codes.push(inputs.slice());
     if (watch) watchedStep(world, inputs, watch, grid, inside);
-    else stepLobbyWorld(world, inputs);
+    else {
+      stepLobbyWorld(world, inputs);
+      if (strayed(world)) strays++;
+    }
     hashes.push(hashLobbyState(world.state));
   }
+  expect(strays).toBe(0);
   return { codes, hashes };
 }
 
@@ -836,12 +951,12 @@ describe('car contact: chaos', { timeout: 120000 }, () => {
     expectSound(watch);
   });
 
-  it('is the same run again from scratch, with vertices, and after rewinding 120 ticks through the pile-ups', () => {
+  it('is the same run again from scratch, with vertices and the whole city, and after rewinding 120 ticks through the pile-ups', () => {
     const TICKS = 2000;
     const REWIND = 120;
     const { codes, hashes } = chaosRun(4, TICKS, null);
     expect(chaosRun(4, TICKS, null).hashes).toEqual(hashes);
-    // The same codes on a world with vertices, rewinding at random points.
+    // The same codes on a world with vertices and all the city's colliders, rewinding at random points.
     const world = createLobbyWorld(defaultLobbySettings(4), true);
     const centre = startJunction(world.city.city);
     for (let slot = 0; slot < MAX_PLAYERS; slot++) {

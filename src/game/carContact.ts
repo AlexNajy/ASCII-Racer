@@ -152,19 +152,22 @@ function harder(impacts: (Impact | null)[], slot: number, speed: number, normalX
   if (!known || speed > known.speed) impacts[slot] = { speed, normalX, normalZ };
 }
 
+// The move in `projected` with what would go against the block (x then z per slot) taken out.
+function project(block: Float64Array, slot: number): void {
+  const bx = block[slot * 2]!;
+  const bz = block[slot * 2 + 1]!;
+  const into = projected[0]! * bx + projected[1]! * bz;
+  if (into >= 0) return;
+  projected[0] -= into * bx;
+  projected[1] -= into * bz;
+}
+
 // The move (dx, dz) with what would go against the slot's blocks taken out, into `projected`.
 function unblocked(slot: number, dx: number, dz: number): void {
-  for (const block of [wallBlock, pinBlock]) {
-    const bx = block[slot * 2]!;
-    const bz = block[slot * 2 + 1]!;
-    const into = dx * bx + dz * bz;
-    if (into < 0) {
-      dx -= into * bx;
-      dz -= into * bz;
-    }
-  }
   projected[0] = dx;
   projected[1] = dz;
+  project(wallBlock, slot);
+  project(pinBlock, slot);
 }
 
 // How much of a push along the unit (nx, nz) the slot can take, 0 to 1.
