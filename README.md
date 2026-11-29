@@ -200,7 +200,9 @@ npm run backend:stop   # stop it
   - [x] Rollback: late inputs rewind and replay the simulation, tested headless with simulated delay and loss
   - [ ] Crash effects on predicted ticks: a guest's debris and thuds at the moment its screen shows the crash, instead of late by the prediction horizon (0.15 s on a near link, 0.4 s at 150 ms one way)
     - blocked: built twice and failed review twice (hits a replay found were lost, then a guessed hit and the real one were both thrown; guessed hits that never happen can't be taken back: 252 against 125 real ones in random play at 250 ms). Effects come from the confirmed steps instead. For the owner: is the late thud good enough, or should this be tried again another way
-  - [ ] Lobby races: host starts a route, start grid, results board, back to free driving
+  - [ ] Lobby race in the lobby world: a race as part of the lobby simulation (route from a seed, everyone on a start grid, countdown, gates and a finish tick per car, an end, then free driving with the results kept), in the snapshots, the binary form and the hash
+  - [ ] Lobby race over the links: the host's race start and end ride in the frames like joins, a joiner's snapshot carries the race, the prediction steps it
+  - [ ] Lobby race on screen: the host starts a route (and another, or changes the settings), gates, race HUD, route on the minimap, countdown and race sounds, a results board at the end, then free driving
   - [ ] Positional sound for other cars (`PannerNode`)
 - [ ] **20. Release**
   - [ ] Page title, description, social preview image, favicon
