@@ -317,7 +317,7 @@ describe('car contact: one hit', () => {
       const oneImpacts: (Impact | null)[] = one.map(() => null);
       const twoImpacts: (Impact | null)[] = one.map(() => null);
       resolveCarContacts(one, [far(a), far(b), ...rest], oneImpacts, [], LOBBY_CAR_SETTINGS);
-      resolveCarContacts(two, [far(mirror(b)), far(mirror(a)), ...rest], twoImpacts, [], LOBBY_CAR_SETTINGS);
+      resolveCarContacts(two, [mirror(far(b)), mirror(far(a)), ...rest], twoImpacts, [], LOBBY_CAR_SETTINGS);
       const [a1, b1] = one as [Car, Car];
       const [b2, a2] = two as [Car, Car];
       expect([a2.x === -a1.x, a2.z === a1.z, a2.velocityX === -a1.velocityX, a2.velocityZ === a1.velocityZ]).toEqual([true, true, true, true]);
