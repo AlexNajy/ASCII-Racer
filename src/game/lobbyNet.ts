@@ -4,6 +4,8 @@ import { inputCode, isInputCode } from './inputLog.ts';
 import { MAX_PLAYERS, serialiseLobbySettings } from './lobbySettings.ts';
 import {
   addCar,
+  copyLobbyWorld,
+  createLobbyWorld,
   decodeLobbyState,
   encodeLobbyState,
   hashLobbyState,
@@ -82,6 +84,17 @@ export const STUCK_TICKS = 2 * TICKS_PER_SECOND; // packets arriving but no usab
 export const HELLO_EVERY = TICKS_PER_SECOND / 2;
 export const HELLO_MIN_GAP = ROSTER_POLL_TICKS;
 const STALLED_TICKS = 3; // local ticks due in one call: the guest itself was held up
+// Prediction (rollback): besides the confirmed state a guest shows a predicted one at its present tick (the newest it
+// gave its own input for): the confirmed state stepped on with its own inputs and every other car's last confirmed
+// one. A frame that differs from what was predicted for its tick replays it from the confirmed state. It runs at most
+// MAX_PREDICTION_TICKS ahead of the confirmed state, and one call steps it at most MAX_PREDICTED_STEPS_PER_PUMP
+// ticks. The shown prediction steps on first; a replay runs beside it on REPLAY_STEPS_PER_TICK steps a local tick (up
+// to REPLAY_BURST saved), always runs to the present tick and is swapped in, and a difference found meanwhile is
+// replayed after it.
+export const MAX_PREDICTION_TICKS = 90;
+export const MAX_PREDICTED_STEPS_PER_PUMP = 30;
+export const REPLAY_STEPS_PER_TICK = 6;
+export const REPLAY_BURST = MAX_PREDICTED_STEPS_PER_PUMP;
 
 const FRAMES_MESSAGE = 1;
 const INPUTS_MESSAGE = 2;
@@ -144,6 +157,14 @@ export interface HostDeps extends LobbyNetDeps {
 
 export interface GuestDeps extends LobbyNetDeps {
   host: string; // the host's peer id: nothing from anyone else is read
+  // After every predicted step and once more at the end of a call in which the shown state changed otherwise. `fresh`:
+  // the first time that tick is stepped (state-driven effects such as drift sparks). `stepped` and `restored` are the
+  // confirmed state's: impacts are thrown from its steps, each tick once.
+  shown?(world: LobbyWorld, ownSlot: number, fresh: boolean): void;
+  // The shown prediction was replaced: another player's car is drawn this much (old minus new) off where it was.
+  corrected?(slot: number, dx: number, dz: number, heading: number): void;
+  // A car joined or left the slot in a confirmed frame, or a snapshot put another player (or none) in it.
+  rosterChanged?(slot: number): void;
 }
 
 export function settingsDigest(world: LobbyWorld): number {
@@ -811,11 +832,36 @@ export interface GuestStats {
   packetsSent: number;
   bytesSent: number;
   lead: number;
+  rewinds: number; // predictions restarted from the confirmed state because a frame or a snapshot differed
+  rewindReasons: Record<Exclude<Divergence, 'behind'>, number>;
+  rebases: number; // restarted because the confirmed state had caught up with the prediction
+  replayedTicks: number; // steps of a restarted prediction
+  swaps: number; // replays that reached the present tick and were swapped in
+  predictedSteps: number; // every predicted step, replays included
+  maxStepsPerPump: number;
+  horizon: number; // the shown tick minus the confirmed tick, now
+  maxHorizon: number;
+  shownInputs: number; // own inputs stepped into a prediction for the first time
+  shownLatencySum: number; // local ticks from sampling an input to its first predicted step
+  shownLatencyMax: number;
 }
+
+type Divergence = 'input' | 'roster' | 'snapshot' | 'behind';
 
 interface Received {
   tick: number;
   frame: Frame | null;
+}
+
+// A predicted state: stepped from the confirmed one with the roster it had then, the player's own inputs, and the
+// last confirmed code of every other slot.
+interface Prediction {
+  world: LobbyWorld;
+  slots: (string | null)[];
+  own: number;
+  mask: number;
+  others: Uint8Array;
+  from: number; // the confirmed tick it was started from
 }
 
 export class LobbyGuest {
@@ -840,6 +886,18 @@ export class LobbyGuest {
     packetsSent: 0,
     bytesSent: 0,
     lead: START_LEAD,
+    rewinds: 0,
+    rewindReasons: { input: 0, roster: 0, snapshot: 0 },
+    rebases: 0,
+    replayedTicks: 0,
+    swaps: 0,
+    predictedSteps: 0,
+    maxStepsPerPump: 0,
+    horizon: 0,
+    maxHorizon: 0,
+    shownInputs: 0,
+    shownLatencySum: 0,
+    shownLatencyMax: 0,
   };
   private readonly deps: GuestDeps;
   private readonly digest: number;
@@ -873,12 +931,50 @@ export class LobbyGuest {
   private inputTicks = new Int32Array(INPUT_RING).fill(-1);
   private sampledAt = new Int32Array(INPUT_RING);
   private closed = false;
+  private shownPath: Prediction | null = null;
+  private pending: Prediction | null = null; // a restarted prediction still replaying
+  private spare: LobbyWorld | null = null;
+  private lastCodes = lobbyInputs(); // of the last frame applied
+  private diverged: Divergence | null = null;
+  private budget = 0; // predicted steps left in this call
+  private effectsThrough = -1; // the newest tick any prediction has stepped
+  private shownStepAt = 0;
+  private lastShown: LobbyWorld | null = null; // the world of the last `shown` call in this call
+  private shownChanged = false; // swapped or rebased in this call
+  private predictInputs = lobbyInputs();
+  private replayTokens = REPLAY_BURST;
 
   constructor(deps: GuestDeps) {
     this.deps = deps;
     this.world = deps.world;
     this.digest = settingsDigest(deps.world);
     this.startAt = this.lastStepAt = deps.now();
+  }
+
+  // What the screen shows: the prediction, or the confirmed state before there is one.
+  shownWorld(): LobbyWorld {
+    return this.shownPath?.world ?? this.world;
+  }
+
+  shownSlots(): readonly (string | null)[] {
+    return this.shownPath?.slots ?? this.slots;
+  }
+
+  // The player's slot in the shown state, -1 while it has none.
+  shownSlot(): number {
+    return this.synced && this.shownPath ? this.shownPath.own : -1;
+  }
+
+  // Ticks between the confirmed state and the one the shown prediction was started from: how old the other players'
+  // inputs in it are; null with none.
+  shownAge(): number | null {
+    return this.synced && this.shownPath ? this.world.state.tick - this.shownPath.from : null;
+  }
+
+  // The code the player gave for a tick, or null.
+  givenInput(tick: number): number | null {
+    const index = tick % INPUT_RING;
+    return tick >= 0 && this.inputTicks[index] === tick ? this.inputCodes[index]! : null;
   }
 
   status(): GuestStatus {
@@ -896,8 +992,10 @@ export class LobbyGuest {
     return this.synced ? this.world.state.tick : null;
   }
 
+  // Of the shown state.
   fraction(): number {
-    return Math.max(0, Math.min(1, (this.deps.now() - this.lastStepAt) / TICK_MS));
+    const at = this.shownPath ? this.shownStepAt : this.lastStepAt;
+    return Math.max(0, Math.min(1, (this.deps.now() - at) / TICK_MS));
   }
 
   // Frames buffered and ready to apply.
@@ -917,16 +1015,24 @@ export class LobbyGuest {
     if (due > STALLED_TICKS) this.disturbed = true;
     let steps = 0;
     let gave = false;
+    this.budget = MAX_PREDICTED_STEPS_PER_PUMP;
+    this.lastShown = null;
+    this.shownChanged = false;
     for (let i = 0; i < due; i++) {
       const at = this.startAt + this.localTicks * TICK_MS;
       this.localTicks++;
       steps += this.playout(at);
       this.hello();
       gave = this.sample() || gave;
+      this.predict(at);
       this.adjustLead();
       this.check();
     }
     if (gave) this.sendInputs();
+    this.rebaseIfBehind();
+    this.stats.maxStepsPerPump = Math.max(this.stats.maxStepsPerPump, MAX_PREDICTED_STEPS_PER_PUMP - this.budget);
+    const shown = this.shownPath;
+    if (shown && (this.shownChanged || (this.lastShown !== null && this.lastShown !== shown.world))) this.deps.shown?.(shown.world, shown.own, false);
     return steps;
   }
 
@@ -997,7 +1103,10 @@ export class LobbyGuest {
     if (!this.wantSnapshot && this.synced) return;
     if (this.everSynced && state.tick < this.world.state.tick) return;
     restoreLobbyState(this.world, state);
-    for (let slot = 0; slot < MAX_PLAYERS; slot++) this.slots[slot] = slots[slot]!;
+    for (let slot = 0; slot < MAX_PLAYERS; slot++) {
+      if (this.slots[slot] !== slots[slot]) this.deps.rosterChanged?.(slot);
+      this.slots[slot] = slots[slot]!;
+    }
     this.synced = this.everSynced = true;
     this.wantSnapshot = false;
     this.overflow = false;
@@ -1005,6 +1114,9 @@ export class LobbyGuest {
     this.lastUseful = this.localTicks;
     this.disturbed = true;
     this.stats.snapshotsApplied++;
+    this.lastCodes.fill(NO_INPUT_CODE);
+    this.pending = null;
+    this.diverged = 'snapshot';
     this.deps.restored?.(this.world);
   }
 
@@ -1076,6 +1188,7 @@ export class LobbyGuest {
         if (this.inputCodes[index] !== frame.codes[mine]) this.stats.ownSubstituted++;
       } else this.stats.ownSubstituted++;
     }
+    this.observe(frame);
     this.stats.framesApplied++;
     this.lastStepAt = at;
     this.deps.stepped?.(world);
@@ -1093,7 +1206,148 @@ export class LobbyGuest {
   // The state no longer matches the host's: held until a snapshot.
   private lose(reason: ResyncReason): void {
     this.synced = false;
+    this.pending = null;
+    this.diverged = null;
     this.request(reason);
+  }
+
+  // A frame just applied to the confirmed state: does the prediction still hold?
+  private observe(frame: Frame): void {
+    const path = this.pending ?? this.shownPath;
+    const fits = path && this.diverged === null ? this.matches(path, frame) : null;
+    for (let slot = 0; slot < MAX_PLAYERS; slot++) this.lastCodes[slot] = frame.mask & (1 << slot) ? frame.codes[slot]! : NO_INPUT_CODE;
+    if (fits !== null && fits !== true) this.diverged = fits;
+    for (const { slot } of frame.events) this.deps.rosterChanged?.(slot);
+  }
+
+  private matches(path: Prediction, frame: Frame): true | Divergence {
+    if (path.world.state.tick <= frame.tick) return 'behind';
+    if (frame.events.length > 0 || frame.mask !== path.mask) return 'roster';
+    for (let slot = 0; slot < MAX_PLAYERS; slot++) {
+      if (!(frame.mask & (1 << slot))) continue;
+      const predicted = slot === path.own ? this.ownPredicted(path, frame.tick) : path.others[slot]!;
+      if (frame.codes[slot] !== predicted) return 'input';
+    }
+    return true;
+  }
+
+  private ownPredicted(path: Prediction, tick: number): number {
+    return this.givenInput(tick) ?? path.others[path.own]!;
+  }
+
+  // Each local tick, after the input is given: the shown prediction stepped on to the present tick, then a replay
+  // started if it no longer holds and none is running, and the running one stepped as its budget allows.
+  private predict(at: number): void {
+    if (!this.synced) return;
+    this.replayTokens = Math.min(REPLAY_BURST, this.replayTokens + REPLAY_STEPS_PER_TICK);
+    const confirmed = this.world.state.tick;
+    const target = Math.max(confirmed, Math.min(this.inputTick + 1, confirmed + MAX_PREDICTION_TICKS));
+    // A running replay the confirmed state has passed holds nothing worth finishing.
+    if (this.diverged !== null && (!this.pending || this.pending.world.state.tick <= confirmed)) this.restart();
+    if (!this.pending && !this.shownPath) this.restart();
+    const before = this.shownPath?.world.state.tick ?? -1;
+    this.rebaseIfBehind();
+    let shown = this.shownPath;
+    if (shown) this.stepPath(shown, target, this.budget);
+    // A difference found while a replay ran is replayed as soon as that one is swapped in.
+    for (let replays = 0; replays < 2 && this.pending; replays++) {
+      const pending = this.pending;
+      this.replayTokens -= this.stepPath(pending, target, Math.min(this.budget, this.replayTokens));
+      if (pending.world.state.tick < target) break;
+      this.swap();
+      if (this.diverged !== null) this.restart();
+    }
+    shown = this.shownPath;
+    if (!shown) return;
+    const tick = shown.world.state.tick;
+    if (tick > before) this.shownStepAt = at;
+    this.stats.horizon = tick - confirmed;
+    this.stats.maxHorizon = Math.max(this.stats.maxHorizon, this.stats.horizon);
+  }
+
+  // Never an older state than the confirmed one on screen (a guest catching up after a stall, a snapshot).
+  private rebaseIfBehind(): void {
+    const shown = this.shownPath;
+    if (!this.synced || !shown || shown.world.state.tick >= this.world.state.tick) return;
+    this.stats.rebases++;
+    this.shownPath = this.fromConfirmed(shown.world);
+    this.shownChanged = true;
+  }
+
+  private restart(): void {
+    const reason = this.diverged ?? 'snapshot';
+    this.diverged = null;
+    if (reason === 'behind') this.stats.rebases++;
+    else {
+      this.stats.rewinds++;
+      this.stats.rewindReasons[reason]++;
+    }
+    const world = this.pending?.world ?? this.spare ?? { ...createLobbyWorld(this.world.settings, false, this.world.city), carSettings: this.world.carSettings };
+    if (world === this.spare) this.spare = null;
+    this.pending = this.fromConfirmed(world);
+  }
+
+  private fromConfirmed(world: LobbyWorld): Prediction {
+    copyLobbyWorld(world, this.world);
+    let mask = 0;
+    for (let slot = 0; slot < MAX_PLAYERS; slot++) if (this.slots[slot] !== null) mask |= 1 << slot;
+    return { world, slots: [...this.slots], own: this.slots.indexOf(this.deps.self), mask, others: this.lastCodes.slice(), from: this.world.state.tick };
+  }
+
+  // Whether a difference is still being replayed (or waits for its replay), an older prediction shown meanwhile.
+  replaying(): boolean {
+    return this.pending !== null || this.diverged !== null;
+  }
+
+  private swap(): void {
+    const old = this.shownPath;
+    const next = this.pending!;
+    this.pending = null;
+    this.shownPath = next;
+    this.shownChanged = true;
+    this.stats.swaps++;
+    if (!old) return;
+    this.spare = old.world;
+    // The two at the same tick: the old one's state against the new one's, or before its step this tick.
+    const ahead = next.world.state.tick - old.world.state.tick;
+    if ((ahead !== 0 && ahead !== 1) || !this.deps.corrected) return;
+    for (let slot = 0; slot < MAX_PLAYERS; slot++) {
+      const was = old.world.state.cars[slot];
+      const is = ahead === 0 ? next.world.state.cars[slot] : next.world.previousCars[slot];
+      if (slot === next.own || !was || !is || old.slots[slot] !== next.slots[slot]) continue;
+      if (was.x !== is.x || was.z !== is.z || was.heading !== is.heading) this.deps.corrected(slot, was.x - is.x, was.z - is.z, was.heading - is.heading);
+    }
+  }
+
+  // Steps a prediction towards `target`, at most `limit` steps; gives the steps taken.
+  private stepPath(path: Prediction, target: number, limit: number): number {
+    const replay = path === this.pending;
+    let steps = 0;
+    while (path.world.state.tick < target && steps < limit && this.budget > 0) {
+      const tick = path.world.state.tick;
+      const inputs = this.predictInputs;
+      inputs.set(path.others);
+      if (path.own >= 0) inputs[path.own] = this.ownPredicted(path, tick);
+      stepLobbyWorld(path.world, inputs);
+      steps++;
+      this.budget--;
+      this.stats.predictedSteps++;
+      if (replay) this.stats.replayedTicks++;
+      const fresh = tick > this.effectsThrough;
+      if (fresh) {
+        this.effectsThrough = tick;
+        const index = tick % INPUT_RING;
+        if (path.own >= 0 && this.inputTicks[index] === tick) {
+          const latency = this.localTicks - this.sampledAt[index]!;
+          this.stats.shownInputs++;
+          this.stats.shownLatencySum += latency;
+          this.stats.shownLatencyMax = Math.max(this.stats.shownLatencyMax, latency);
+        }
+      }
+      this.lastShown = path.world;
+      this.deps.shown?.(path.world, path.own, fresh);
+    }
+    return steps;
   }
 
   private request(reason: ResyncReason): void {

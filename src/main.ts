@@ -48,7 +48,7 @@ import { GUEST_ENDS, LobbySession, type GuestStatus, type LobbyStatus, type Lobb
 import { joinLobbyKey, type JoinLobbyChange } from './app/joinLobbyMenu.ts';
 import { sampleCars, sampleLinks, sampleLobby } from './dev/sampleLobby.ts';
 import { ownCarShown, watchCamera, watchText } from './app/lobbyWatch.ts';
-import { CarMeshCache, otherCars, type OtherCar } from './render/otherCars.ts';
+import { CarCorrections, CarMeshCache, otherCars, type OtherCar } from './render/otherCars.ts';
 import { NameLabels, nameOccluders, placeLabels, tagColor, type NameTag, type PlacedLabel } from './hud/nameLabels.ts';
 import { meshDebug } from './dev/meshDebug.ts';
 import { PeerMesh, type PeerLink } from './app/peerMesh.ts';
@@ -531,12 +531,15 @@ let carInput = NO_INPUT;
 // The lobby's simulation while in the lobby state; lobby=debug can make it lose outgoing input packets.
 let lobbyLink: LobbyLink | null = null;
 let lobbyHardest: Impact | null = null; // the hardest impact of the lobby steps since the last frame
+const carCorrections = new CarCorrections(); // other cars' jumps when a guest's prediction is replayed
 // A held shot's lobby (tick=): the player in slot 0 and, with members=, the sample guests' cars standing round it.
 let heldLobby: { world: LobbyWorld; slots: (string | null)[] } | null = null;
 // A made-up lobby for shots (members=; the player alone without it).
 let shotLobby: LobbyView | null = null;
 let shotLinks: Map<string, PeerLink> | null = null;
 const lobbyNetFaults = urlParams.lobbyDebug ? { loss: 0 } : null;
+// lobby=debug: the impacts thrown since the last look: slot, the tick of the step that made it, speed.
+const lobbyThrown: { slot: number; tick: number; speed: number }[] | null = urlParams.lobbyDebug ? [] : null;
 function openLobby(role: 'host' | 'guest', code: string, settings?: LobbySettings) {
   leaveLobby();
   if (!lobbyChannels) return;
@@ -602,6 +605,7 @@ if (lobbyMeshDebug) {
     lobbyNetDebug: {
       hashAt: (tick: number) => lobbyLink?.hashes.get(tick) ?? null,
       setLoss: (share: number) => (lobbyNetFaults!.loss = share),
+      thrown: () => lobbyThrown!.splice(0),
     },
   });
 }
@@ -1010,33 +1014,33 @@ function lobbyCityData(): CityData {
   const { city, layout, fences, driveways, streetLights, intersections, signalOffsets, roadGraph, models, colliders } = world;
   return { city, layout, fences, driveways, streetLights, intersections, signalOffsets, roadGraph, models, colliders };
 }
-function showLobbyCar(lobby: LobbyWorld, slot: number, stepped: boolean) {
-  if (stepped) otherCarEffects(lobby, slot);
+// `stepped`: the shown state's first step of a tick, which throws drift sparks; `between`: drawn from the car before
+// the last step, as after a step.
+function showLobbyCar(lobby: LobbyWorld, slot: number, stepped: boolean, between = stepped) {
+  if (stepped) {
+    lobby.state.cars.forEach((car, other) => car && other !== slot && driftParticles(car, OTHER_CARS_PARTICLE_LIMIT));
+  }
   const car = slot >= 0 ? lobby.state.cars[slot] : null;
   if (!car) return;
   world.car = { ...car };
-  world.previousCar = { ...((stepped && lobby.previousCars[slot]) || car) };
-  if (!stepped) return;
-  const impact = lobby.impacts[slot];
-  if (impact) {
-    crashDebris(impact);
-    if (!lobbyHardest || impact.speed > lobbyHardest.speed) lobbyHardest = impact;
-  }
-  driftParticles();
+  world.previousCar = { ...((between && lobby.previousCars[slot]) || car) };
+  if (stepped) driftParticles();
 }
-// The other cars' debris and sparks, after the step that made them, never past OTHER_CARS_PARTICLE_LIMIT.
-function otherCarEffects(lobby: LobbyWorld, ownSlot: number) {
-  lobby.state.cars.forEach((car, slot) => {
-    if (!car || slot === ownSlot) return;
-    const impact = lobby.impacts[slot];
-    if (impact) crashDebris(impact, car, OTHER_CARS_PARTICLE_LIMIT);
-    driftParticles(car, OTHER_CARS_PARTICLE_LIMIT);
+// A confirmed step's impacts, where the confirmed state has the cars: debris (the other cars' never past
+// OTHER_CARS_PARTICLE_LIMIT) and the player's thud.
+function lobbyImpacts(lobby: LobbyWorld, ownSlot: number) {
+  lobby.impacts.forEach((impact, slot) => {
+    const car = lobby.state.cars[slot];
+    if (!impact || !car) return;
+    if (lobbyThrown && lobbyThrown.length < 1000) lobbyThrown.push({ slot, tick: lobby.state.tick - 1, speed: impact.speed });
+    crashDebris(impact, car, slot === ownSlot ? MAX_PARTICLES : OTHER_CARS_PARTICLE_LIMIT);
+    if (slot === ownSlot && (!lobbyHardest || impact.speed > lobbyHardest.speed)) lobbyHardest = impact;
   });
 }
 // What is drawn of the lobby: the running simulation's world, or a held shot's.
 function lobbyShown(): { world: LobbyWorld; slots: readonly (string | null)[]; ownSlot: number; fraction: number } | null {
   if (gameState.kind !== 'lobby') return null;
-  if (lobbyLink) return { world: lobbyLink.net.world, slots: lobbyLink.slots(), ownSlot: lobbyLink.ownSlot(), fraction: lobbyLink.fraction() };
+  if (lobbyLink) return { world: lobbyLink.world(), slots: lobbyLink.slots(), ownSlot: lobbyLink.ownSlot(), fraction: lobbyLink.fraction() };
   return heldLobby && { ...heldLobby, ownSlot: 0, fraction: 1 };
 }
 function lobbyInput(): number {
@@ -1061,7 +1065,10 @@ function startLobbyNet(state: Extract<GameState, { kind: 'lobby' }>) {
     now: () => performance.now(),
     input: lobbyInput,
     stepped: (lobby, slot) => showLobbyCar(lobby, slot, true),
-    restored: (lobby, slot) => showLobbyCar(lobby, slot, false),
+    restored: (lobby, slot) => showLobbyCar(lobby, slot, false, true),
+    impacts: lobbyImpacts,
+    corrected: (slot, dx, dz, heading) => carCorrections.add(slot, dx, dz, heading),
+    rosterChanged: (slot) => carCorrections.forget(slot),
     every: (callback, ms) => {
       const id = setInterval(callback, ms);
       return () => clearInterval(id);
@@ -1074,6 +1081,7 @@ function stopLobbyNet() {
   lobbyLink?.close();
   lobbyLink = null;
   lobbyHardest = null;
+  carCorrections.clear();
 }
 // lobby=debug: the simulation's tick and hash, the slots, the counters and each slot's car.
 function lobbyNetState() {
@@ -1084,6 +1092,7 @@ function lobbyNetState() {
     role: net instanceof LobbyGuest ? 'guest' : 'host',
     tick: state.tick,
     hash: hashLobbyState(state),
+    shownTick: lobbyLink.world().state.tick,
     ownSlot: lobbyLink.ownSlot(),
     slots: [...net.slots],
     status: lobbyLink.guestStatus(),
@@ -1092,6 +1101,7 @@ function lobbyNetState() {
     stats: structuredClone(net.stats),
     pumps: { ...lobbyLink.pumps },
     cars: state.cars.map((car) => car && { x: car.x, z: car.z, heading: car.heading, speed: Math.hypot(car.velocityX, car.velocityZ) }),
+    shownCars: lobbyLink.world().state.cars.map((car) => car && { x: car.x, z: car.z, heading: car.heading, speed: Math.hypot(car.velocityX, car.velocityZ) }),
   };
 }
 
@@ -1643,6 +1653,7 @@ function frame(timeMs: number) {
   const others = lobby
     ? otherCars({ cars: lobby.world.state.cars, previousCars: lobby.world.previousCars, slots: lobby.slots }, lobbyMembers(), lobby.ownSlot, lobby.fraction)
     : [];
+  carCorrections.apply(others, dt);
   drawnOthers = others;
   let fovBoost = 0;
   if (settings.movement === Movement.FlyCamera) {

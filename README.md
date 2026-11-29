@@ -197,7 +197,9 @@ npm run backend:stop   # stop it
   - [x] Lobby simulation over the links: the host makes one frame of everyone's inputs per tick and sends it to the guests, who send it their inputs and simulate the frames in order; joins and leaves ride in the frames, a joiner starts from a snapshot, a state hash catches a desync
   - [x] Other players' cars on screen: garage look, nickname over the car, markers on the minimap
   - [x] Car against car collisions in the simulation
-  - [ ] Rollback: late inputs rewind and replay the simulation, tested headless with simulated delay and loss
+  - [x] Rollback: late inputs rewind and replay the simulation, tested headless with simulated delay and loss
+  - [ ] Crash effects on predicted ticks: a guest's debris and thuds at the moment its screen shows the crash, instead of late by the prediction horizon (0.15 s on a near link, 0.4 s at 150 ms one way)
+    - blocked: built twice and failed review twice (hits a replay found were lost, then a guessed hit and the real one were both thrown; guessed hits that never happen can't be taken back: 252 against 125 real ones in random play at 250 ms). Effects come from the confirmed steps instead. For the owner: is the late thud good enough, or should this be tried again another way
   - [ ] Lobby races: host starts a route, start grid, results board, back to free driving
   - [ ] Positional sound for other cars (`PannerNode`)
 - [ ] **20. Release**

@@ -89,6 +89,7 @@ function setup() {
       input: () => 1,
       stepped: () => steps[role]++,
       restored: () => {},
+      impacts: () => {},
       every: (callback) => {
         timers.add(callback);
         return () => timers.delete(callback);

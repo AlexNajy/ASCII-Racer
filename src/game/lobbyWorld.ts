@@ -159,6 +159,16 @@ export function captureLobbyState(world: LobbyWorld, into: LobbyState = emptyLob
   return copyLobbyState(into, world.state);
 }
 
+// Makes `into` (a world on the same city) step and draw as `from`: its state and previous cars, no impacts.
+export function copyLobbyWorld(into: LobbyWorld, from: LobbyWorld): void {
+  copyLobbyState(into.state, from.state);
+  for (let slot = 0; slot < MAX_PLAYERS; slot++) {
+    const previous = from.previousCars[slot] ?? null;
+    into.previousCars[slot] = previous ? copyCar(into.previousCars[slot] ?? null, previous) : null;
+    into.impacts[slot] = null;
+  }
+}
+
 // The cars are drawn standing where they were restored to until the next step.
 export function restoreLobbyState(world: LobbyWorld, state: LobbyState): void {
   copyLobbyState(world.state, state);

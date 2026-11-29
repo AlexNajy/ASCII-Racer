@@ -24,8 +24,12 @@ import {
   LobbyGuest,
   LobbyHost,
   MAX_CONTROL_MESSAGE_BYTES,
+  MAX_PREDICTED_STEPS_PER_PUMP,
+  MAX_PREDICTION_TICKS,
+  REPLAY_STEPS_PER_TICK,
   MAX_PACKET_BYTES,
   MAX_SNAPSHOT_BYTES,
+  PLAYOUT_FRAMES,
   RESYNC_LIMIT,
   settingsDigest,
   TICK_MS,
@@ -34,6 +38,7 @@ import {
 } from './lobbyNet.ts';
 import { defaultLobbySettings, MAX_PLAYERS, type LobbySettings } from './lobbySettings.ts';
 import { addCar, createLobbyWorld, emptyLobbyState, hashLobbyState, lobbyInputs, type LobbyWorld } from './lobbyWorld.ts';
+import { LobbyLink, type LinkMesh } from '../app/lobbyLink.ts';
 import type { CityData } from './world.ts';
 
 const NO_INPUT_CODE = inputCode(NO_INPUT);
@@ -129,7 +134,46 @@ interface Client {
   code: number;
   nextChange: number;
   random: () => number;
+  held: number | null; // a code held instead of random keys
+  script: ((ms: number) => number) | null; // the code by true ms
+  watch: Watch | null; // what the guest showed, when watched
+  link: LobbyLink | null; // a guest run through LobbyLink (addLinkedGuest)
+  listeners: Record<'inputs' | 'control', ((peer: string, bytes: Uint8Array) => void)[]>;
+  thrown: (Hit & { late: number })[]; // a linked guest's thrown impacts; `late`: its shown tick minus the impact's
 }
+
+// A guest's predicted states as shown at the end of each call, and the effects it made.
+interface Shown {
+  at: number;
+  confirmed: number; // the confirmed state's tick
+  shown: number;
+  hash: number;
+  own: number;
+  shownMask: number;
+  confirmedMask: number;
+  given: Int16Array; // the player's code for each tick from confirmed to shown, -1 none
+  sinceSnapshot: boolean; // no frame applied since the last snapshot
+  replaying: boolean; // a restarted prediction not finished in the call: the old one still shown
+  age: number; // ticks from the confirmed tick the shown prediction was started from to the confirmed tick now
+}
+interface Watch {
+  shown: Shown[];
+  lastFresh: number;
+  twice: number; // a fresh tick at or before one already fresh
+  steps: number; // the guest's predicted steps before the current call
+  maxSteps: number;
+  sinceSnapshot: boolean;
+  corrections: number;
+  rosterChanges: number;
+  lastCall: { world: LobbyWorld; tick: number } | null; // of the last `shown` callback
+  stalePose: number; // calls after which the last callback was not the shown state as it now is
+}
+interface Hit {
+  slot: number;
+  tick: number; // of the step that made it
+  speed: number;
+}
+const occupancy = (world: LobbyWorld) => world.state.cars.reduce((mask, car, slot) => (car ? mask | (1 << slot) : mask), 0);
 
 class Sim {
   time = 0;
@@ -187,6 +231,12 @@ class Sim {
       code: NO_INPUT_CODE,
       nextChange: 0,
       random,
+      held: null,
+      script: null,
+      watch: null,
+      link: null,
+      listeners: { inputs: [], control: [] },
+      thrown: [],
     };
   }
 
@@ -195,6 +245,8 @@ class Sim {
   }
 
   private input(client: Client) {
+    if (client.script) return client.script(this.time);
+    if (client.held !== null) return client.held;
     if (this.time >= client.nextChange) {
       client.code = VALID_CODES[Math.floor(client.random() * VALID_CODES.length)]!;
       client.nextChange = this.time + this.inputChange.min + client.random() * (this.inputChange.max - this.inputChange.min);
@@ -211,7 +263,42 @@ class Sim {
     else if (client.last < 0 && client !== this.host) client.errors.push(`stepped before a snapshot`);
     client.last = tick;
     client.hashes.set(tick, hashLobbyState(client.world.state));
+    if (client === this.host && this.recordImpacts) client.world.impacts.forEach((hit, slot) => hit && this.hostImpacts.push({ slot, tick: tick - 1, speed: hit.speed }));
+    const watch = client.watch;
+    if (!watch) return;
+    watch.sinceSnapshot = restored;
   }
+
+  private shown(client: Client, world: LobbyWorld, fresh: boolean) {
+    const watch = client.watch;
+    if (!watch) return;
+    watch.lastCall = { world, tick: world.state.tick };
+    const tick = world.state.tick - 1;
+    if (!fresh) return;
+    if (tick <= watch.lastFresh) watch.twice++;
+    watch.lastFresh = Math.max(watch.lastFresh, tick);
+  }
+
+  watch(client: Client) {
+    client.watch = {
+      shown: [],
+      lastFresh: -1,
+      twice: 0,
+      steps: 0,
+      maxSteps: 0,
+      sinceSnapshot: true,
+      corrections: 0,
+      rosterChanges: 0,
+      lastCall: null,
+      stalePose: 0,
+    };
+    this.recordFrames = true;
+  }
+
+  // The frames the host sent, by tick.
+  readonly frames = new Map<number, Frame>();
+  readonly frameSentAt = new Map<number, number>(); // true ms
+  private recordFrames = false;
 
   addHost(rate = 1) {
     const client = this.client(0, rate);
@@ -247,6 +334,9 @@ class Sim {
       input: () => this.input(client),
       stepped: () => this.record(client, false),
       restored: () => this.record(client, true),
+      shown: (world, _own, fresh) => this.shown(client, world, fresh),
+      corrected: () => client.watch && client.watch.corrections++,
+      rosterChanged: () => client.watch && client.watch.rosterChanges++,
     });
     this.loop(client);
     return client;
@@ -298,6 +388,16 @@ class Sim {
     traffic.bytes += bytes.length;
     traffic.largest = Math.max(traffic.largest, bytes.length);
     const copy = bytes.slice();
+    if (this.recordFrames && from === this.host && channel === 'inputs') {
+      const decoded = decodeFramesPacket(copy);
+      if (decoded.ok) {
+        for (const frame of decoded.value.frames) {
+          if (this.frames.has(frame.tick)) continue;
+          this.frames.set(frame.tick, frame);
+          this.frameSentAt.set(frame.tick, this.time);
+        }
+      }
+    }
     const { config } = link;
     if (channel === 'control') {
       let delay = config.delay + this.random() * config.jitter;
@@ -321,13 +421,85 @@ class Sim {
     const link = this.links.get(`${from}>${to}`);
     if (!client || !client.alive || !link?.up) return;
     if (this.time < client.stalledUntil) return this.at(client.stalledUntil, () => this.deliver(from, to, channel, bytes));
-    client.net.receive(from, channel, bytes);
+    if (client.link) client.listeners[channel].forEach((listener) => listener(from, bytes));
+    else client.net.receive(from, channel, bytes);
     this.pump(client);
   }
 
+  // The host's impacts (the truth), recorded once a linked guest is there.
+  readonly hostImpacts: Hit[] = [];
+  private recordImpacts = false;
+
+  // A guest run through LobbyLink, as the app runs it: the impacts it throws are recorded with how far its shown
+  // state was ahead of them.
+  addLinkedGuest(index: number, link: LinkConfig) {
+    const client = this.client(index, 1);
+    this.clients.set(client.peer, client);
+    this.links.set(`${this.host.peer}>${client.peer}`, { config: link, up: true, lastControl: 0 });
+    this.links.set(`${client.peer}>${this.host.peer}`, { config: link, up: true, lastControl: 0 });
+    client.linkedAt = this.time;
+    this.recordImpacts = true;
+    const mesh: LinkMesh = {
+      peers: () => new Map([[this.host.peer, { state: 'open', rtt: null, jitter: null }]]),
+      sendInputs: (to, bytes) => (this.send(client, to, 'inputs', bytes) ? 1 : 0),
+      sendControl: (to, bytes) => this.send(client, to, 'control', bytes),
+      onInputs: (listener) => (client.listeners.inputs.push(listener), () => {}),
+      onControl: (listener) => (client.listeners.control.push(listener), () => {}),
+    };
+    client.link = new LobbyLink({
+      role: 'guest',
+      world: client.world,
+      self: client.peer,
+      host: this.host.peer,
+      mesh,
+      members: () => [],
+      now: () => this.now(client),
+      input: () => this.input(client),
+      stepped: () => {},
+      restored: () => {},
+      impacts: (world) => {
+        client.hashes.set(world.state.tick, hashLobbyState(world.state));
+        client.last = world.state.tick;
+        const shown = client.link!.world().state.tick;
+        world.impacts.forEach((hit, slot) => hit && client.thrown.push({ slot, tick: world.state.tick - 1, speed: hit.speed, late: shown - world.state.tick }));
+      },
+      every: () => () => {},
+    });
+    client.net = client.link.net;
+    this.loop(client);
+    return client;
+  }
+
   private pump(client: Client) {
-    client.net.advance();
+    if (client.watch && client.net instanceof LobbyGuest) client.watch.steps = client.net.stats.predictedSteps;
+    if (client.link) client.link.pump('frame');
+    else client.net.advance();
     if (client.carAt === null && client.net instanceof LobbyGuest && client.net.ownSlot() >= 0) client.carAt = this.time;
+    const watch = client.watch;
+    const net = client.net;
+    if (!watch || !(net instanceof LobbyGuest)) return;
+    watch.maxSteps = Math.max(watch.maxSteps, net.stats.predictedSteps - watch.steps);
+    if (net.status() !== 'running') return;
+    const shownWorld = net.shownWorld();
+    const call = watch.lastCall;
+    if (shownWorld !== client.world && call && (call.world !== shownWorld || call.tick !== shownWorld.state.tick)) watch.stalePose++;
+    const confirmed = client.world.state.tick;
+    const shown = shownWorld.state.tick;
+    const given = new Int16Array(Math.max(0, shown - confirmed));
+    for (let t = confirmed; t < shown; t++) given[t - confirmed] = net.givenInput(t) ?? -1;
+    watch.shown.push({
+      at: this.time,
+      confirmed,
+      shown,
+      hash: hashLobbyState(shownWorld.state),
+      own: net.shownSlot(),
+      shownMask: occupancy(shownWorld),
+      confirmedMask: occupancy(client.world),
+      given,
+      sinceSnapshot: watch.sinceSnapshot,
+      replaying: net.replaying(),
+      age: net.shownAge() ?? 0,
+    });
   }
 
   private loop(client: Client) {
@@ -861,7 +1033,9 @@ describe('lobby net: untrusted input', { timeout: 60_000 }, () => {
 // often the host fills in a missing input, how often anyone resyncs.
 describe('lobby net: measured', { timeout: 300_000 }, () => {
   it('delay × loss with 3 guests, jitter a tenth of the delay plus 2 ms', () => {
-    const rows: string[] = ['one-way ms | loss | substituted | own input latency ticks (mean, max) | lead | stalls/s | resyncs | frames B/s per guest | inputs B/s per guest'];
+    const rows: string[] = [
+      'one-way ms | loss | substituted | own input latency ticks (mean, max) | shown (mean, max) | lead | stalls/s | resyncs | rewinds/s | replayed ticks/s | most steps a call | horizon max | frames B/s per guest | inputs B/s per guest',
+    ];
     for (const delay of [0, 20, 80, 150]) {
       for (const loss of [0, 0.02, 0.1]) {
         const sim = new Sim(delay * 7 + Math.round(loss * 100));
@@ -882,6 +1056,7 @@ describe('lobby net: measured', { timeout: 300_000 }, () => {
         let max = 0;
         let stalls = 0;
         let resyncs = 0;
+        const shown = { sum: 0, count: 0, max: 0, rewinds: 0, replayed: 0, steps: 0, horizon: 0 };
         for (const [i, g] of guests.entries()) {
           const stats = guestNet(g).stats;
           latency += stats.latencySum - own[i]!.latencySum;
@@ -889,6 +1064,13 @@ describe('lobby net: measured', { timeout: 300_000 }, () => {
           max = Math.max(max, stats.latencyMax);
           stalls += stats.stalls - own[i]!.stalls;
           resyncs += stats.resyncRequests;
+          shown.sum += stats.shownLatencySum - own[i]!.shownLatencySum;
+          shown.count += stats.shownInputs - own[i]!.shownInputs;
+          shown.max = Math.max(shown.max, stats.shownLatencyMax);
+          shown.rewinds += stats.rewinds - own[i]!.rewinds;
+          shown.replayed += stats.replayedTicks - own[i]!.replayedTicks;
+          shown.steps = Math.max(shown.steps, stats.maxStepsPerPump);
+          shown.horizon = Math.max(shown.horizon, stats.maxHorizon);
         }
         const leads = guests.map((g) => guestNet(g).stats.lead).join('/');
         rows.push(
@@ -897,9 +1079,14 @@ describe('lobby net: measured', { timeout: 300_000 }, () => {
             `${loss * 100}%`,
             `${((100 * substituted) / (used + substituted)).toFixed(2)}%`,
             `${(latency / count).toFixed(1)}, ${max}`,
+            `${(shown.sum / shown.count).toFixed(2)}, ${shown.max}`,
             leads,
             (stalls / guests.length / seconds).toFixed(2),
             resyncs,
+            (shown.rewinds / guests.length / seconds).toFixed(1),
+            Math.round(shown.replayed / guests.length / seconds),
+            shown.steps,
+            shown.horizon,
             Math.round((sim.traffic.frames.bytes - start.frames) / guests.length / seconds),
             Math.round((sim.traffic.inputs.bytes - start.inputs) / guests.length / seconds),
           ].join(' | '),
@@ -908,6 +1095,12 @@ describe('lobby net: measured', { timeout: 300_000 }, () => {
         if (loss === 0) expect(substituted / (used + substituted)).toBeLessThan(0.002);
         if (loss <= 0.02) expect(resyncs).toBe(0);
         expect(resyncs).toBeLessThanOrEqual(1);
+        // The player's own input is in its shown car on the local tick it was sampled.
+        expect(shown.count).toBeGreaterThan(guests.length * seconds * 55);
+        expect(shown.max).toBeLessThanOrEqual(1);
+        expect(shown.sum / shown.count).toBeLessThan(0.01);
+        expect(shown.steps).toBeLessThanOrEqual(MAX_PREDICTED_STEPS_PER_PUMP);
+        expect(shown.horizon).toBeLessThanOrEqual(MAX_PREDICTION_TICKS);
       }
     }
     console.log(rows.join('\n'));
@@ -924,5 +1117,362 @@ describe('lobby net: measured', { timeout: 300_000 }, () => {
     );
     expect(frames.largest).toBeLessThan(200);
     expect(clients.length).toBe(7);
+  });
+});
+
+// Whether a shown state could have been known when it was shown: from the confirmed tick to the shown one, every
+// other slot's code the last confirmed one, the player's own the one it gave (or, with none given, its last
+// confirmed one), and no roster change.
+function predictable(sim: Sim, shown: Shown): boolean {
+  const last = sim.frames.get(shown.confirmed - 1);
+  if (!last) return false;
+  for (let tick = shown.confirmed; tick < shown.shown; tick++) {
+    const frame = sim.frames.get(tick);
+    if (!frame || frame.events.length > 0 || frame.mask !== shown.confirmedMask) return false;
+    for (let slot = 0; slot < MAX_PLAYERS; slot++) {
+      if (!(frame.mask & (1 << slot))) continue;
+      const given = shown.given[tick - shown.confirmed]!;
+      const expected = slot === shown.own && given >= 0 ? given : last.codes[slot]!;
+      if (frame.codes[slot] !== expected) return false;
+    }
+  }
+  return true;
+}
+
+// For each tick another player's input or the roster changed at: ms from the host sending its frame to the guest's
+// confirmed state passing it (from then on its shown state can be right again), and from the guest first showing that
+// tick (wrong unless it guessed) to then.
+function changeLatencies(sim: Sim, client: Client, from: number) {
+  const records = client.watch!.shown;
+  const out = { confirmed: [] as number[], shown: [] as number[] };
+  let first = 0;
+  let passed = 0;
+  for (const [tick, frame] of [...sim.frames].sort((a, b) => a[0] - b[0])) {
+    const previous = sim.frames.get(tick - 1);
+    const sent = sim.frameSentAt.get(tick)!;
+    if (!previous || sent < from) continue;
+    const own = (sim.host.net as LobbyHost).slotOf(client.peer);
+    let changed = frame.events.length > 0 || frame.mask !== previous.mask;
+    for (let slot = 0; slot < MAX_PLAYERS && !changed; slot++) changed = slot !== own && (frame.mask & (1 << slot)) !== 0 && frame.codes[slot] !== previous.codes[slot];
+    if (!changed) continue;
+    while (first < records.length && records[first]!.shown <= tick) first++;
+    while (passed < records.length && records[passed]!.confirmed <= tick) passed++;
+    if (passed >= records.length || first >= records.length) break;
+    out.confirmed.push(records[passed]!.at - sent);
+    out.shown.push(records[passed]!.at - records[first]!.at);
+  }
+  return out;
+}
+
+// Every shown state against the host's at its tick, from `from` ms on.
+function predictionCheck(sim: Sim, client: Client, from = 0) {
+  const watch = client.watch!;
+  const out = { shown: 0, right: 0, predictable: 0, replaying: 0, older: 0, wrongPredictable: [] as string[], wrongRuns: [] as number[], appeared: [] as string[] };
+  let wrongSince: number | null = null;
+  for (const record of watch.shown) {
+    if (record.at < from) continue;
+    if (record.shown < record.confirmed) out.older++;
+    if (record.shownMask !== record.confirmedMask) out.appeared.push(`at ${record.at}: shown ${record.shownMask} confirmed ${record.confirmedMask}`);
+    const host = sim.host.hashes.get(record.shown);
+    if (host === undefined) continue;
+    out.shown++;
+    const right = host === record.hash;
+    if (right) out.right++;
+    if (!right && wrongSince === null) wrongSince = record.at;
+    if (right && wrongSince !== null) {
+      out.wrongRuns.push(record.at - wrongSince);
+      wrongSince = null;
+    }
+    if (record.replaying) out.replaying++;
+    if (record.sinceSnapshot || record.replaying || !predictable(sim, record)) continue;
+    out.predictable++;
+    if (!right && out.wrongPredictable.length < 10) out.wrongPredictable.push(`at ${record.at}: confirmed ${record.confirmed} shown ${record.shown}`);
+  }
+  return out;
+}
+
+const code = (input: Partial<typeof NO_INPUT>) => inputCode({ ...NO_INPUT, ...input });
+const runs = (ms: number[]) => (ms.length === 0 ? 'none' : `${ms.length}, mean ${(ms.reduce((a, b) => a + b, 0) / ms.length).toFixed(0)} ms, max ${Math.max(...ms).toFixed(0)} ms`);
+
+describe('lobby net: prediction', { timeout: 300_000 }, () => {
+  it('a guest alone with a host that holds its keys never rewinds, and shows the host\'s state at every tick', () => {
+    for (const loss of [0, 0.02]) {
+      const sim = new Sim(21 + loss * 100);
+      const host = sim.addHost();
+      host.held = code({ throttle: 1, steer: 1 });
+      const client = sim.addGuest(1, { delay: 80, jitter: 10, loss, reorder: loss / 2, duplicate: 0 });
+      sim.watch(client);
+      sim.run(3_000);
+      const net = guestNet(client);
+      const before = { ...net.stats, rewindReasons: { ...net.stats.rewindReasons } };
+      sim.run(15_000);
+      const check = predictionCheck(sim, client, 3_000);
+      const substituted = net.stats.ownSubstituted - before.ownSubstituted;
+      console.log(`alone, ${loss * 100}% loss: ${check.right}/${check.shown} shown states right, ${net.stats.rewinds - before.rewinds} rewinds, own inputs replaced ${substituted}, rebases ${net.stats.rebases - before.rebases}`);
+      expect(sim.mismatches()).toEqual([]);
+      expect(net.stats.rewindReasons.roster - before.rewindReasons.roster).toBe(0);
+      expect(net.stats.rewindReasons.snapshot - before.rewindReasons.snapshot).toBe(0);
+      // Only an input of its own the host had to replace can be a difference.
+      expect(net.stats.rewindReasons.input - before.rewindReasons.input).toBeLessThanOrEqual(substituted);
+      if (loss === 0) expect(net.stats.rewinds - before.rewinds).toBe(0);
+      expect(check.shown).toBeGreaterThan(15 * 60);
+      if (substituted === 0) expect(check.right).toBe(check.shown);
+      expect(check.wrongPredictable).toEqual([]);
+      expect(check.appeared).toEqual([]);
+      expect(net.stats.shownLatencyMax).toBe(0);
+    }
+  });
+
+  it('a shown state is the confirmed one whenever it could be known, and is right again once a changed input is confirmed', () => {
+    const rows: string[] = ['one-way ms | loss | shown states right | could be known | frame sent to confirmed (mean, max ms) | shown wrong for (mean, max ms) | rewinds/s | corrections/s'];
+    for (const [delay, loss] of [[20, 0], [80, 0.1], [150, 0.02]] as const) {
+      const sim = new Sim(31 + delay);
+      sim.addHost();
+      const link: LinkConfig = { delay, jitter: delay / 10 + 2, loss, reorder: loss / 2, duplicate: 0.01 };
+      const guests = [1, 2, 3].map((i) => sim.addGuest(i, link, 1 + (i - 2) * 0.001));
+      for (const guest of guests) sim.watch(guest);
+      sim.run(18_000);
+      expect(sim.mismatches()).toEqual([]);
+      let right = 0;
+      let shown = 0;
+      let known = 0;
+      const confirmedAfter: number[] = [];
+      const wrongFor: number[] = [];
+      let rewinds = 0;
+      let corrections = 0;
+      for (const guest of guests) {
+        const check = predictionCheck(sim, guest, 3_000);
+        expect(check.wrongPredictable).toEqual([]);
+        expect(check.appeared).toEqual([]);
+        expect(guest.watch!.twice).toBe(0);
+        right += check.right;
+        shown += check.shown;
+        known += check.predictable;
+        const changes = changeLatencies(sim, guest, 3_000);
+        confirmedAfter.push(...changes.confirmed);
+        wrongFor.push(...changes.shown);
+        rewinds += guestNet(guest).stats.rewinds;
+        corrections += guest.watch!.corrections;
+      }
+      // A change is in the shown state once its frame is applied: the delay and the playout buffer after it was sent.
+      const mean = (list: number[]) => list.reduce((a, b) => a + b, 0) / list.length;
+      expect(confirmedAfter.length).toBeGreaterThan(100);
+      expect(mean(confirmedAfter)).toBeLessThan(delay + link.jitter + (PLAYOUT_FRAMES + 2) * TICK_MS);
+      expect(Math.max(...confirmedAfter)).toBeLessThan(delay + link.jitter + REORDER_MS + (PLAYOUT_FRAMES + 6) * TICK_MS);
+      const ms = (list: number[]) => `${mean(list).toFixed(0)}, ${Math.max(...list).toFixed(0)}`;
+      rows.push([delay, `${loss * 100}%`, `${((100 * right) / shown).toFixed(1)}%`, `${((100 * known) / shown).toFixed(1)}%`, ms(confirmedAfter), ms(wrongFor), (rewinds / 3 / 18).toFixed(1), (corrections / 3 / 15).toFixed(1)].join(' | '));
+    }
+    console.log(rows.join('\n'));
+  });
+
+  it('replay per call stays within its bound, and the prediction recovers after a stall, a hidden tab and a snapshot', () => {
+    const sim = new Sim(41);
+    sim.inputChange = { min: 1_000, max: 3_000 };
+    sim.addHost();
+    const link: LinkConfig = { delay: 150, jitter: 17, loss: 0.02, reorder: 0.01, duplicate: 0 };
+    const [stalled, hidden, resynced] = [1, 2, 3].map((i) => sim.addGuest(i, link)) as [Client, Client, Client];
+    for (const guest of [stalled, hidden, resynced]) sim.watch(guest);
+    sim.run(3_000);
+    sim.stall(stalled, 2_000);
+    hidden.hidden = true;
+    sim.linkDown(resynced, 2_000);
+    sim.run(5_000);
+    hidden.hidden = false;
+    sim.run(6_000);
+    expect(sim.mismatches()).toEqual([]);
+    expect(guestNet(resynced).stats.snapshotsApplied).toBeGreaterThanOrEqual(2);
+    // Catching up after its stall, the confirmed state passed the shown one: it was replaced, never shown older.
+    expect(guestNet(stalled).stats.rebases).toBeGreaterThan(0);
+    for (const guest of [stalled, hidden, resynced]) {
+      const net = guestNet(guest);
+      expect(guest.watch!.maxSteps).toBeLessThanOrEqual(MAX_PREDICTED_STEPS_PER_PUMP);
+      expect(net.stats.maxHorizon).toBeLessThanOrEqual(MAX_PREDICTION_TICKS);
+      expect(guest.watch!.twice).toBe(0);
+      const all = predictionCheck(sim, guest, 3_000);
+      expect(all.wrongPredictable).toEqual([]);
+      expect(all.appeared).toEqual([]);
+      expect(all.older).toBe(0);
+      expect(guest.watch!.stalePose).toBe(0);
+      // Back to showing every predictable state right, its own input on the tick it was sampled.
+      const after = predictionCheck(sim, guest, 9_000);
+      expect(after.predictable).toBeGreaterThan(after.shown * 0.1);
+      expect(net.status()).toBe('running');
+      expect(net.shownSlot()).toBe(net.ownSlot());
+      console.log(`${guest.peer}: ${all.right}/${all.shown} right, ${all.replaying} while replaying, wrong runs ${runs(all.wrongRuns)}, rewinds ${net.stats.rewinds}, rebases ${net.stats.rebases}, most steps a call ${guest.watch!.maxSteps}, horizon max ${net.stats.maxHorizon}`);
+    }
+  });
+
+  it('joins, leaves and a full resync while predicting: cars appear and vanish only at confirmed ticks', () => {
+    const sim = new Sim(61);
+    sim.addHost(0.999);
+    const rough: LinkConfig = { delay: 60, jitter: 12, loss: 0.05, reorder: 0.03, duplicate: 0.02 };
+    const guests = [1, 2, 3].map((i) => sim.addGuest(i, rough, 1 + (i - 2) * 0.001));
+    for (const guest of guests) sim.watch(guest);
+    sim.run(3_000);
+    const late = sim.addGuest(4, rough);
+    sim.watch(late);
+    sim.run(2_000);
+    sim.leave(guests[2]!);
+    sim.run(2_000);
+    // A hash that differs: a full resync while it predicts.
+    guests[0]!.world.state.cars[0]!.x += 1e-9;
+    sim.run(3_000);
+    sim.linkDown(guests[1]!, 1_500);
+    sim.run(5_000);
+    // Only the corrupted guest's ticks before its snapshot differ.
+    expect(sim.mismatches().filter((line) => !line.startsWith(guests[0]!.peer))).toEqual([]);
+    const corrupted = guests[0]!;
+    expect([...corrupted.hashes].filter(([tick]) => tick > corrupted.last - 300).every(([tick, hash]) => sim.host.hashes.get(tick) === hash)).toBe(true);
+    expect(guestNet(corrupted).stats.resyncReasons.hash).toBe(1);
+    const host = sim.host.net as LobbyHost;
+    for (const guest of [guests[0]!, guests[1]!, late]) {
+      const net = guestNet(guest);
+      const check = predictionCheck(sim, guest, 3_000);
+      expect(check.wrongPredictable).toEqual([]);
+      expect(check.appeared).toEqual([]);
+      expect(guest.watch!.twice).toBe(0);
+      expect(net.shownSlots()).toEqual(host.slots);
+      expect(net.shownSlot()).toBe(host.slotOf(guest.peer));
+      expect(net.stats.rewindReasons.roster).toBeGreaterThanOrEqual(1);
+      expect(guest.watch!.rosterChanges).toBeGreaterThanOrEqual(1);
+      expect(guest.watch!.stalePose).toBe(0);
+    }
+    expect(guestNet(guests[0]!).stats.rewindReasons.snapshot).toBeGreaterThanOrEqual(2);
+  });
+});
+
+// A linked guest's thrown impacts against the host's over the ticks the guest stepped: equal, each once, in order.
+function impactCheck(sim: Sim, client: Client) {
+  const ticks = [...client.hashes.keys()];
+  const first = Math.min(...ticks) - 1;
+  const last = Math.max(...ticks) - 1;
+  const key = ({ slot, tick, speed }: Hit) => `${tick}:${slot}:${speed}`;
+  const expected = sim.hostImpacts.filter((hit) => hit.tick >= first && hit.tick <= last).map(key);
+  const thrown = client.thrown.map(key);
+  return { expected, thrown, unique: new Set(thrown).size === thrown.length, late: client.thrown.map((hit) => hit.late) };
+}
+const stats = (list: number[]) => `${(list.reduce((a, b) => a + b, 0) / list.length).toFixed(1)}, ${Math.max(...list)}`;
+
+describe('lobby net: prediction under late inputs', { timeout: 300_000 }, () => {
+  it("impacts come from the confirmed steps: each confirmed one thrown once, none other, whatever rewinds happen", () => {
+    const rows: string[] = ['scenario | one-way ms | loss | runs | impacts (hard) | rewinds | late against the shown tick (mean, max ticks)'];
+    for (const delay of [80, 150]) {
+      for (const loss of [0, 0.05]) {
+        let impacts = 0;
+        let hard = 0;
+        let rewinds = 0;
+        const late: number[] = [];
+        let runs = 0;
+        for (const reverse of [100, 116, 120, 124, 132, 140]) {
+          for (const forward of [10, 30]) {
+            const sim = new Sim(51 + reverse + forward);
+            const host = sim.addHost();
+            host.held = NO_INPUT_CODE;
+            const link: LinkConfig = { delay, jitter: 10, loss, reorder: loss / 2, duplicate: 0 };
+            const guests = [1, 2, 3].map((i) => sim.addGuest(i, link));
+            const victim = sim.addLinkedGuest(4, link);
+            for (const guest of [...guests, victim]) guest.held = NO_INPUT_CODE;
+            const driver = guests[1]!;
+            // Slot 2 backs north into slot 4's standing car, changing keys just before it hits.
+            const start = 3_000;
+            driver.script = (ms) => {
+              const t = (ms - start) / TICK_MS;
+              if (t < 60) return NO_INPUT_CODE;
+              if (t < 60 + reverse) return code({ brake: 1 });
+              if (t < 60 + reverse + forward) return code({ throttle: 1 });
+              return code({ brake: 1 });
+            };
+            sim.run(start + 5_000);
+            const name = `${delay} ms, ${loss * 100}%, back ${reverse}, forward ${forward}`;
+            expect(sim.mismatches(), name).toEqual([]);
+            expect((sim.host.net as LobbyHost).slotOf(victim.peer), name).toBe(4);
+            const check = impactCheck(sim, victim);
+            expect(check.thrown, name).toEqual(check.expected);
+            expect(check.unique, name).toBe(true);
+            const hits = victim.thrown.filter((hit) => (hit.slot === 2 || hit.slot === 4) && hit.speed > 5);
+            expect(hits.length, name).toBeGreaterThan(0);
+            impacts += check.thrown.length;
+            hard += hits.length;
+            rewinds += guestNet(victim).stats.rewinds;
+            late.push(...hits.map((hit) => hit.late));
+            runs++;
+          }
+        }
+        rows.push(['hit by a car that just changed keys', delay, `${loss * 100}%`, runs, `${impacts} (${hard})`, rewinds, stats(late)].join(' | '));
+      }
+    }
+    for (const delay of [20, 80, 150]) {
+      const sim = new Sim(71 + delay);
+      sim.addHost();
+      const link: LinkConfig = { delay, jitter: delay / 10 + 2, loss: 0.02, reorder: 0.01, duplicate: 0.01 };
+      [1, 2].forEach((i) => sim.addGuest(i, link));
+      const guests = [3, 4].map((i) => sim.addLinkedGuest(i, link));
+      sim.run(20_000);
+      expect(sim.mismatches()).toEqual([]);
+      for (const guest of guests) {
+        const check = impactCheck(sim, guest);
+        expect(check.thrown.length).toBeGreaterThan(10);
+        expect(check.thrown).toEqual(check.expected);
+        expect(check.unique).toBe(true);
+        rows.push(['random keys', delay, '2%', 1, check.thrown.length, guestNet(guest).stats.rewinds, stats(check.late)].join(' | '));
+      }
+    }
+    console.log(rows.join('\n'));
+  });
+
+  it('a snapshot that puts other players in the slots says so for each, as the frames do for joins and leaves', () => {
+    const sim = new Sim(81);
+    sim.addHost();
+    [1, 2].forEach((i) => sim.addGuest(i, { ...PERFECT, delay: 30 }));
+    sim.run(2_000);
+    const late = sim.addGuest(3, { ...PERFECT, delay: 30 });
+    sim.watch(late);
+    sim.run(2_000);
+    // Three cars already in from its snapshot, then its own join in a frame.
+    expect(late.watch!.rosterChanges).toBe(4);
+  });
+
+  it('a guest changing keys every tick costs the others at most REPLAY_STEPS_PER_TICK a tick and never starves their prediction', () => {
+    const rows: string[] = ['one-way ms | others | steps per local tick | rewinds/s | swaps/s | age of the others\' inputs shown (mean, max ticks) | shown = confirmed | own input late (mean, max ticks)'];
+    for (const [delay, togglers] of [[150, 1], [250, 1], [400, 1], [250, 3], [400, 3], [250, 0]] as const) {
+      const toggler = togglers > 0;
+      const sim = new Sim(77);
+      const host = sim.addHost();
+      host.held = NO_INPUT_CODE;
+      const link: LinkConfig = { delay, jitter: 5, loss: 0.02, reorder: 0.01, duplicate: 0 };
+      const victim = sim.addGuest(1, link);
+      const others = [2, 3, 4, 5, 6, 7].map((i) => sim.addGuest(i, link));
+      victim.script = (ms) => (Math.floor(ms / 700) % 2 ? code({ throttle: 1, steer: 1 }) : code({ brake: 1 }));
+      if (toggler) {
+        for (const other of others) other.held = NO_INPUT_CODE;
+        for (const other of others.slice(0, togglers)) other.script = (ms) => code({ throttle: 1, steer: Math.floor(ms / TICK_MS) % 2 ? 1 : -1 });
+      }
+      sim.watch(victim);
+      sim.run(4_000);
+      const net = guestNet(victim);
+      const before = { ...net.stats };
+      const from = victim.watch!.shown.length;
+      sim.run(10_000);
+      expect(sim.mismatches()).toEqual([]);
+      const records = victim.watch!.shown.slice(from);
+      const confirmedShown = records.filter((record) => record.shown === record.confirmed).length;
+      const perTick = (net.stats.predictedSteps - before.predictedSteps) / (10_000 / TICK_MS);
+      const inputs = net.stats.shownInputs - before.shownInputs;
+      const late = (net.stats.shownLatencySum - before.shownLatencySum) / inputs;
+      const swaps = (net.stats.swaps - before.swaps) / 10;
+      const ages = records.map((record) => record.age);
+      const meanAge = ages.reduce((a, b) => a + b, 0) / ages.length;
+      rows.push([delay, toggler ? `${togglers} toggling every tick` : '6 on random keys', perTick.toFixed(1), ((net.stats.rewinds - before.rewinds) / 10).toFixed(1), swaps.toFixed(1), `${meanAge.toFixed(1)}, ${Math.max(...ages)}`, `${confirmedShown}/${records.length}`, `${late.toFixed(2)}, ${net.stats.shownLatencyMax}`].join(' | '));
+      // Replays finish: the others' inputs in the shown state are never older than a replay or two.
+      expect(meanAge).toBeLessThan(40);
+      expect(Math.max(...ages)).toBeLessThanOrEqual(MAX_PREDICTION_TICKS);
+      if (toggler) expect(swaps).toBeGreaterThan(4);
+      expect(perTick).toBeLessThanOrEqual(1.05 + REPLAY_STEPS_PER_TICK);
+      expect(confirmedShown).toBeLessThanOrEqual(records.length / 100);
+      expect(inputs).toBeGreaterThan(550);
+      expect(late).toBeLessThan(0.5);
+      expect(net.stats.shownLatencyMax).toBeLessThanOrEqual(3);
+    }
+    console.log(rows.join('\n'));
   });
 });

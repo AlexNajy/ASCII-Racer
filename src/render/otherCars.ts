@@ -62,6 +62,52 @@ export function otherCars(lobby: LobbyCars, members: readonly CarLook[], ownSlot
   return others;
 }
 
+// A guest's replay moves other cars to where their real inputs put them; drawn, the jump is eased out over a few
+// frames instead. Drawing only.
+export const CORRECTION_SECONDS = 0.1; // time constant of the ease
+export const CORRECTION_SNAP = 10; // m: a correction this large is drawn at once
+const CORRECTION_GONE = 0.001; // m and rad: below this an offset is dropped
+
+export class CarCorrections {
+  private readonly offsets = new Map<number, { x: number; z: number; heading: number }>();
+
+  // The car in `slot` jumped by this much (where it was drawn minus where it is now).
+  add(slot: number, dx: number, dz: number, heading: number): void {
+    const offset = this.offsets.get(slot) ?? { x: 0, z: 0, heading: 0 };
+    offset.x += dx;
+    offset.z += dz;
+    offset.heading += heading;
+    if (Math.hypot(offset.x, offset.z) > CORRECTION_SNAP) this.offsets.delete(slot);
+    else this.offsets.set(slot, offset);
+  }
+
+  // Eases every offset by `seconds` and adds it to the drawn cars; slots with no car lose theirs.
+  apply(others: OtherCar[], seconds: number): void {
+    if (this.offsets.size === 0) return;
+    const keep = Math.exp(-seconds / CORRECTION_SECONDS);
+    for (const [slot, offset] of this.offsets) {
+      offset.x *= keep;
+      offset.z *= keep;
+      offset.heading *= keep;
+      const other = others.find((car) => car.slot === slot);
+      if (!other || Math.max(Math.abs(offset.x), Math.abs(offset.z), Math.abs(offset.heading)) < CORRECTION_GONE) {
+        this.offsets.delete(slot);
+        continue;
+      }
+      other.car = { ...other.car, x: other.car.x + offset.x, z: other.car.z + offset.z, heading: other.car.heading + offset.heading };
+    }
+  }
+
+  // The slot's car left or another joined it.
+  forget(slot: number): void {
+    this.offsets.delete(slot);
+  }
+
+  clear(): void {
+    this.offsets.clear();
+  }
+}
+
 export function lookKey(shape: CarShape, color: CarColor): string {
   return `${shape} ${color.id}`;
 }

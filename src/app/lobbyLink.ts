@@ -24,8 +24,14 @@ export interface LobbyLinkDeps {
   members(): readonly { peer: string; role: string }[]; // the lobby's, the player among them
   now(): number; // ms, monotonic
   input(): number; // the player's input code now
-  stepped(world: LobbyWorld, slot: number): void; // `slot` the player's, -1 while it has none
-  restored(world: LobbyWorld, slot: number): void;
+  // What the screen shows was stepped to a tick for the first time (the host's step, a guest's first prediction of
+  // it): its pose and drift sparks; `slot` the player's, -1 while it has none.
+  stepped(world: LobbyWorld, slot: number): void;
+  restored(world: LobbyWorld, slot: number): void; // changed otherwise: a replayed step, a swap or a rebase
+  // A confirmed step (the host's own): its impacts (`world.impacts`) to throw where its cars are, each tick once.
+  impacts(world: LobbyWorld, slot: number): void;
+  corrected?(slot: number, dx: number, dz: number, heading: number): void; // a guest's other car moved by a replay
+  rosterChanged?(slot: number): void; // a guest's confirmed frame added or removed the slot's car
   every(callback: () => void, ms: number): () => void; // a repeating timer; returns its cancel
   debug?: boolean; // keep recent hashes and count pumps, for lobby=debug
   drop?(): boolean; // debug: whether to lose this outgoing inputs packet
@@ -57,6 +63,7 @@ export class LobbyLink {
       },
       sendControl: (peer: string, bytes: Uint8Array) => deps.mesh?.sendControl(peer, bytes) ?? false,
     };
+    const host = deps.role === 'host';
     const common = {
       world: deps.world,
       self: deps.self,
@@ -65,18 +72,25 @@ export class LobbyLink {
       input: deps.input,
       stepped: (world: LobbyWorld) => {
         record(world);
-        deps.stepped(world, this.ownSlot());
+        const own = this.net.slots.indexOf(deps.self);
+        deps.impacts(world, own);
+        if (host) deps.stepped(world, own);
       },
       restored: (world: LobbyWorld) => {
         this.hashes.clear();
         record(world);
-        deps.restored(world, this.ownSlot());
+        if (host) deps.restored(world, this.ownSlot());
       },
     };
-    this.net =
-      deps.role === 'host'
-        ? new LobbyHost({ ...common, members: () => this.netMembers() })
-        : new LobbyGuest({ ...common, host: deps.host });
+    this.net = host
+      ? new LobbyHost({ ...common, members: () => this.netMembers() })
+      : new LobbyGuest({
+          ...common,
+          host: deps.host,
+          shown: (world, slot, fresh) => (fresh ? deps.stepped(world, slot) : deps.restored(world, slot)),
+          corrected: deps.corrected,
+          rosterChanged: deps.rosterChanged,
+        });
     record(deps.world);
     if (deps.mesh) {
       const receive = (channel: 'inputs' | 'control') => (peer: string, bytes: Uint8Array) => {
@@ -96,17 +110,22 @@ export class LobbyLink {
     this.net.advance();
   }
 
+  // What is shown: the host's world, a guest's prediction. Hashes and resyncs are the confirmed state's (`net.world`).
+  world(): LobbyWorld {
+    return this.net instanceof LobbyHost ? this.net.world : this.net.shownWorld();
+  }
+
   fraction(): number {
     return this.net.fraction();
   }
 
-  // The player's slot, -1 while it has none.
+  // The player's slot in what is shown, -1 while it has none.
   ownSlot(): number {
-    return this.net instanceof LobbyHost ? this.net.slotOf(this.deps.self) : this.net.ownSlot();
+    return this.net instanceof LobbyHost ? this.net.slotOf(this.deps.self) : this.net.shownSlot();
   }
 
   slots(): readonly (string | null)[] {
-    return this.net.slots;
+    return this.net instanceof LobbyHost ? this.net.slots : this.net.shownSlots();
   }
 
   // A guest's link to its host; the host's own is always open.
