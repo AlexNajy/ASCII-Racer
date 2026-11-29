@@ -152,14 +152,14 @@ export function stepCar(car: Car, input: CarInput, settings: CarSettings): void 
 // Seen from above the car is a capsule as wide as it: a circle swept along the centre line, its round ends
 // reaching the nose and tail, so they glance off corners instead of catching on them. Being convex it has
 // no notch a pole can hook into, so a car pressed between a pole and a wall can always slide out one way.
-const COLLISION_RADIUS = CAR_WIDTH / 2;
-const COLLISION_REACH = (CAR_LENGTH - CAR_WIDTH) / 2; // from the centre to the end circles' centres
+export const COLLISION_RADIUS = CAR_WIDTH / 2;
+export const COLLISION_REACH = (CAR_LENGTH - CAR_WIDTH) / 2; // from the centre to the end circles' centres
 // The tick's move is resolved in steps no longer than this, so nothing thin is skipped past or squeezed through.
 const MAX_COLLISION_STEP = 0.1; // m
 // Pushing out of one collider can push into another; each step repeats until clear or this many passes.
 const COLLISION_PASSES = 4;
 // Colliders further than this from the tick's move can't be reached by the car.
-const NEARBY_MARGIN = CAR_LENGTH; // m
+export const NEARBY_MARGIN = CAR_LENGTH; // m
 // Colliders this close are taken to touch, so a wall cut into pieces has no corners at its seams.
 const SEAM_GAP = 1e-3; // m
 

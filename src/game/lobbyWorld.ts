@@ -1,5 +1,6 @@
 import { collideCar, createCar, DEFAULT_CAR_SETTINGS, stepCar, type Car, type CarSettings, type Impact } from './car.ts';
 import { NO_INPUT } from './carInput.ts';
+import { resolveCarContacts } from './carContact.ts';
 import { codeInput, inputCode, isInputCode } from './inputLog.ts';
 import { lobbyCitySettings, MAX_PLAYERS, type LobbySettings } from './lobbySettings.ts';
 import { generateCityData, startJunction, type CityData } from './world.ts';
@@ -89,8 +90,8 @@ export function lobbySpawn(city: CityData, slot: number): SpawnSpot {
   };
 }
 
-// A standing car on the slot's spawn spot; one already in the slot is replaced. Cars don't collide with each other
-// yet, so one standing on the spot is simply driven through.
+// A standing car on the slot's spawn spot; one already in the slot is replaced. Another car standing on the spot is
+// eased out of the way over the next ticks (carContact.ts).
 export function addCar(world: LobbyWorld, slot: number): void {
   const { x, z, heading } = lobbySpawn(world.city, slot);
   const car = createCar(x, z, heading);
@@ -118,8 +119,9 @@ function copyCar(into: Car | null, from: Car): Car {
   return into;
 }
 
-// One tick for every occupied slot, in slot order, by single player's code (stepWorld's car step and collision).
-// Returns world.impacts, reused from step to step. Throws before changing anything if an input is not a code.
+// One tick for every occupied slot, in slot order, by single player's code (stepWorld's car step and collision), then
+// the cars against each other (carContact.ts); cars that touch nothing move exactly as in single player. Returns
+// world.impacts (per slot the hardest of its wall and car impacts), reused from step to step. Throws before changing anything if an input is not a code.
 export function stepLobbyWorld(world: LobbyWorld, inputs: LobbyInputs): (Impact | null)[] {
   const { state, previousCars, impacts, carSettings } = world;
   if (inputs.length !== MAX_PLAYERS) throw new RangeError(`Lobby inputs: ${inputs.length} slots`);
@@ -138,6 +140,7 @@ export function stepLobbyWorld(world: LobbyWorld, inputs: LobbyInputs): (Impact 
     stepCar(car, codeInput(inputs[slot]!), carSettings);
     impacts[slot] = collideCar(car, previous.x, previous.z, colliders, carSettings);
   }
+  resolveCarContacts(state.cars, previousCars, impacts, colliders, carSettings);
   state.tick++;
   return impacts;
 }
@@ -180,7 +183,7 @@ export const MAX_LOBBY_STATE_BYTES = HEADER_BYTES + MASK_BYTES + MAX_PLAYERS * C
 // What the decoder accepts: every state the simulation reaches, and nothing that makes a step slow or meaningless
 // (collideCar walks a tick's move in 0.1 m pieces, so a huge speed is a huge loop).
 // Pedals fade to nothing at top speed (32 m/s), turning keeps the speed and a wall bounce only removes some, so a car
-// never gets near this. Car-against-car collisions must keep speeds under it too.
+// never gets near this. Car-against-car contact only exchanges speeds between cars and never adds any (carContact.test.ts).
 export const MAX_LOBBY_SPEED = 100; // m/s, per velocity component
 // The largest lobby city (10 blocks) reaches at most about 480 m from the origin, wall included, if every road were
 // an avenue (424 m over seeds 1-200 at many avenues), and the car can't get past the wall; lobbyWorld.test.ts checks

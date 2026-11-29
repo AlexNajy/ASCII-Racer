@@ -152,26 +152,38 @@ describe('lobby world: a lone car drives as in single player', () => {
   });
 });
 
-// Eight slots each with their own script; cars pass through each other for now.
+// Eight slots each with their own script.
 const SCRIPT_TICKS = 2000;
 const SCRIPTS = Array.from({ length: MAX_PLAYERS }, (_, slot) => keyboardScript(100 + slot, SCRIPT_TICKS));
 
+// Junctions spread over seed 1's city, one per car, so cars driving their scripts from them never meet.
+const FAR_JUNCTIONS = [0, 8, 40, 72, 80, 20, 44, 60];
+
 describe('lobby world: eight cars', () => {
-  it('each drives exactly as it would alone', () => {
+  it('each drives exactly as it would alone while none touches another', () => {
     const settings = medium(1);
     const lobby = freshLobby(settings);
-    for (let slot = 0; slot < MAX_PLAYERS; slot++) addCar(lobby, slot);
+    FAR_JUNCTIONS.forEach((junction, slot) => {
+      const { x, z } = lobby.city.city.junctions[junction]!;
+      lobby.state.cars[slot] = createCar(x, z, (slot % 4) * (Math.PI / 2));
+    });
     const singles = lobby.state.cars.map((car) => singleWorld(settings, car!));
     const inputs = lobbyInputs();
     let differences = 0;
+    let nearest = Infinity;
     for (let tick = 0; tick < SCRIPT_TICKS; tick++) {
       for (let slot = 0; slot < MAX_PLAYERS; slot++) inputs[slot] = SCRIPTS[slot]![tick]!;
       const impacts = stepLobbyWorld(lobby, inputs);
       singles.forEach((single, slot) => {
         const { impact } = stepWorld(single, codeInput(inputs[slot]!));
         if (exact(lobby.state.cars[slot] ?? null) !== exact(single.car) || !sameImpact(impacts[slot] ?? null, impact)) differences++;
+        for (let other = 0; other < slot; other++) {
+          const them = singles[other]!.car;
+          nearest = Math.min(nearest, Math.hypot(single.car.x - them.x, single.car.z - them.z));
+        }
       });
     }
+    expect(nearest).toBeGreaterThan(2 * CAR_LENGTH);
     expect(differences).toBe(0);
   });
 });
@@ -194,8 +206,11 @@ const ROSTER: [number, number, boolean][] = [
   [1800, 7, false],
 ];
 
+type Order = (events: typeof ROSTER) => typeof ROSTER;
+type ScriptedTick = (world: LobbyWorld, inputs: Uint8Array, order?: Order) => (Impact | null)[];
+
 // One tick of the scripted lobby: the roster changes for this tick, then the step.
-function scriptedTick(world: LobbyWorld, inputs: Uint8Array, order: (events: typeof ROSTER) => typeof ROSTER = (events) => events): (Impact | null)[] {
+function scriptedTick(world: LobbyWorld, inputs: Uint8Array, order: Order = (events) => events): (Impact | null)[] {
   const tick = world.state.tick;
   for (const [, slot, add] of order(ROSTER.filter(([at]) => at === tick))) {
     if (add) addCar(world, slot);
@@ -205,11 +220,58 @@ function scriptedTick(world: LobbyWorld, inputs: Uint8Array, order: (events: typ
   return stepLobbyWorld(world, inputs);
 }
 
+// A run made for contact: all eight back into the middle junction from their spawn spots (a pile-up), then drive
+// their scripts out of it; a car is left standing on slot 2's spot and slot 2 joins onto it; two cars meet head-on.
+const CONTACT_TICKS = 1500;
+const PILE_UP_TICKS = 150;
+const PARKED_TICK = 500;
+const JOIN_ONTO_TICK = 520;
+const HEAD_ON_TICK = 900;
+const HEAD_ON_TICKS = 120;
+const CONTACT_ROSTER: [number, number, boolean][] = [
+  ...Array.from({ length: MAX_PLAYERS }, (_, slot): [number, number, boolean] => [0, slot, true]),
+  [PARKED_TICK, 2, false],
+  [JOIN_ONTO_TICK, 2, true],
+];
+const REVERSE_CODE = inputCode({ throttle: 0, brake: 1, steer: 0, drift: 0 });
+const FULL_THROTTLE_CODE = inputCode({ throttle: 1, brake: 0, steer: 0, drift: 0 });
+const STAND_CODE = inputCode({ throttle: 0, brake: 0, steer: 0, drift: 0 });
+
+function contactTick(world: LobbyWorld, inputs: Uint8Array, order: Order = (events) => events): (Impact | null)[] {
+  const tick = world.state.tick;
+  for (const [, slot, add] of order(CONTACT_ROSTER.filter(([at]) => at === tick))) {
+    if (add) addCar(world, slot);
+    else removeCar(world, slot);
+  }
+  if (tick === PARKED_TICK) {
+    const spot = lobbySpawn(world.city, 2);
+    world.state.cars[6] = createCar(spot.x + 0.6, spot.z - 0.4, spot.heading + 0.3);
+    world.previousCars[6] = { ...world.state.cars[6] };
+  }
+  if (tick === HEAD_ON_TICK) {
+    // Slots 0 and 2 put nose to nose 40 m apart on the junction's east-west road.
+    const { x, z } = lobbySpawn(world.city, 3);
+    world.state.cars[0] = createCar(x - 20, z + 1.5, -Math.PI / 2);
+    world.state.cars[2] = createCar(x + 20, z + 1, Math.PI / 2);
+    world.previousCars[0] = { ...world.state.cars[0] };
+    world.previousCars[2] = { ...world.state.cars[2] };
+  }
+  for (let slot = 0; slot < MAX_PLAYERS; slot++) {
+    let code = SCRIPTS[slot]![tick % SCRIPT_TICKS]!;
+    if (tick < PILE_UP_TICKS) code = REVERSE_CODE;
+    else if (tick >= PARKED_TICK && tick < JOIN_ONTO_TICK + 60 && (slot === 6 || slot === 2)) code = STAND_CODE;
+    else if (tick >= HEAD_ON_TICK && tick < HEAD_ON_TICK + HEAD_ON_TICKS && (slot === 0 || slot === 2)) code = FULL_THROTTLE_CODE;
+    inputs[slot] = code;
+  }
+  return stepLobbyWorld(world, inputs);
+}
+
 // The state's hash after every tick, and one hash over them and every impact.
 function scriptedRun(
   world: LobbyWorld,
-  order?: (events: typeof ROSTER) => typeof ROSTER,
+  order?: Order,
   ticks = SCRIPT_TICKS,
+  step: ScriptedTick = scriptedTick,
 ): { hashes: number[]; hash: number; impacts: number } {
   const inputs = lobbyInputs();
   const hashes: number[] = [];
@@ -217,7 +279,7 @@ function scriptedRun(
   let impacts = 0;
   while (world.state.tick < ticks) {
     const tick = world.state.tick;
-    scriptedTick(world, inputs, order).forEach((impact, slot) => {
+    step(world, inputs, order).forEach((impact, slot) => {
       if (!impact) return;
       impacts++;
       hasher.numbers([tick, slot, impact.speed, impact.normalX, impact.normalZ]);
@@ -272,7 +334,35 @@ describe('lobby cities', () => {
   });
 });
 
-describe('lobby world: determinism', { timeout: 30000 }, () => {
+// Runs the script rewinding 120 ticks at random points, checking every tick against `hashes`; gives the rewinds.
+function rewound(step: ScriptedTick, ticks: number, hashes: number[]): number {
+  const REWIND = 120;
+  const world = freshLobby(medium(1));
+  const snapshots: LobbyState[] = Array.from({ length: ticks }, emptyLobbyState);
+  const random = createRandom(77);
+  const inputs = lobbyInputs();
+  let rewinds = 0;
+  let next = REWIND + Math.floor(random() * 100);
+  while (world.state.tick < ticks) {
+    const tick = world.state.tick;
+    captureLobbyState(world, snapshots[tick]);
+    step(world, inputs);
+    expect(hashLobbyState(world.state)).toBe(hashes[tick]);
+    if (world.state.tick === next) {
+      restoreLobbyState(world, snapshots[next - REWIND]!);
+      while (world.state.tick < next) {
+        const at = world.state.tick;
+        step(world, inputs);
+        expect(hashLobbyState(world.state)).toBe(hashes[at]);
+      }
+      rewinds++;
+      next += 1 + Math.floor(random() * 100);
+    }
+  }
+  return rewinds;
+}
+
+describe('lobby world: determinism', { timeout: 60000 }, () => {
   const settings = medium(1);
   const base = () => scriptedRun(freshLobby(settings));
 
@@ -282,6 +372,9 @@ describe('lobby world: determinism', { timeout: 30000 }, () => {
     // Part of the script on the extreme cities too, so what only other sizes and settings generate is pinned.
     const hasher = new Hasher();
     hasher.number(run.hash);
+    const contact = scriptedRun(freshLobby(settings), undefined, CONTACT_TICKS, contactTick);
+    expect(contact.impacts).toBeGreaterThan(100);
+    hasher.number(contact.hash);
     for (const settings of LOBBY_CITIES) {
       const other = scriptedRun(freshLobby(settings), undefined, EXTREME_TICKS);
       expect(other.impacts).toBeGreaterThan(5);
@@ -310,6 +403,16 @@ describe('lobby world: determinism', { timeout: 30000 }, () => {
     expect(scriptedRun(freshLobby(settings), (events) => [...events].sort((a, b) => (a[1] * 5) % 8 - (b[1] * 5) % 8)).hashes).toEqual(hashes);
   });
 
+  it('gives the same hashes for the contact run from scratch, with vertices, in any order of joins and after rewinds', () => {
+    const contact = (world: LobbyWorld, order?: Order) => scriptedRun(world, order, CONTACT_TICKS, contactTick).hashes;
+    const hashes = contact(freshLobby(settings));
+    expect(contact(createLobbyWorld(settings, false))).toEqual(hashes);
+    expect(contact(createLobbyWorld(settings, true))).toEqual(hashes);
+    expect(contact(freshLobby(settings), (events) => [...events].reverse())).toEqual(hashes);
+    expect(contact(freshLobby(settings), (events) => [...events].sort((a, b) => ((a[1] * 3) % 8) - ((b[1] * 3) % 8)))).toEqual(hashes);
+    expect(rewound(contactTick, CONTACT_TICKS, hashes)).toBeGreaterThan(10);
+  });
+
   it('is not blind: another seed, other inputs or another roster change the hashes', () => {
     const { hashes } = base();
     expect(scriptedRun(freshLobby(medium(2))).hashes).not.toEqual(hashes);
@@ -319,31 +422,7 @@ describe('lobby world: determinism', { timeout: 30000 }, () => {
   });
 
   it('replays bit for bit after rewinding 120 ticks at random points', () => {
-    const REWIND = 120;
-    const { hashes } = base();
-    const world = freshLobby(settings);
-    const snapshots: LobbyState[] = Array.from({ length: SCRIPT_TICKS }, emptyLobbyState);
-    const random = createRandom(77);
-    const inputs = lobbyInputs();
-    let rewinds = 0;
-    let next = REWIND + Math.floor(random() * 100);
-    while (world.state.tick < SCRIPT_TICKS) {
-      const tick = world.state.tick;
-      captureLobbyState(world, snapshots[tick]);
-      scriptedTick(world, inputs);
-      expect(hashLobbyState(world.state)).toBe(hashes[tick]);
-      if (world.state.tick === next) {
-        restoreLobbyState(world, snapshots[next - REWIND]!);
-        while (world.state.tick < next) {
-          const at = world.state.tick;
-          scriptedTick(world, inputs);
-          expect(hashLobbyState(world.state)).toBe(hashes[at]);
-        }
-        rewinds++;
-        next += 1 + Math.floor(random() * 100);
-      }
-    }
-    expect(rewinds).toBeGreaterThan(20);
+    expect(rewound(scriptedTick, SCRIPT_TICKS, base().hashes)).toBeGreaterThan(20);
   });
 
   it('restores into a reused state without new car objects', () => {
@@ -392,7 +471,7 @@ describe('lobby world: roster', () => {
     expect(hashLobbyState(world.state)).toBe(before);
   });
 
-  it('lets a car spawned on another pass through it, for now', () => {
+  it('lets a car in the other lane of the same leg drive as alone', () => {
     const world = freshLobby(medium(1));
     addCar(world, 1);
     addCar(world, 1 + 4); // the other lane of the same leg

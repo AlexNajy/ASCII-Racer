@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CAR_RESTITUTION,
+  CONTACT_EASE,
+  CONTACT_EASE_FROM,
+  CONTACT_PASSES,
+  CONTACT_SLACK,
+  CONTACT_SWEEPS,
+  PIN_FREEDOM,
+  SLIDE_HIT_SPEED,
+  SWEEP_TOLERANCE,
+} from './carContact.ts';
+import {
   LOBBY_STATE_VERSION,
   MAX_LOBBY_HEADING,
   MAX_LOBBY_POSITION,
@@ -25,7 +36,8 @@ import { SIMULATION_VERSION } from './version.ts';
 
 // Everything that defines what a lobby's settings, roster and inputs produce beyond the single-player values (those
 // are SIMULATION_VERSION's): the scripted lobby run (on the default city and both extremes), the extreme cities'
-// digests, the tables lobby settings map onto city settings, the binary form, its bounds, the slots and spawn spots.
+// digests, the tables lobby settings map onto city settings, the binary form, its bounds, the slots and spawn spots,
+// and car-against-car contact's constants.
 export function lobbyFingerprint(): number {
   const hasher = new Hasher();
   hasher.number(LOBBY_REFERENCE_HASH);
@@ -38,12 +50,15 @@ export function lobbyFingerprint(): number {
   for (const avenues of LOBBY_AVENUES) hasher.number(LOBBY_AVENUE_DENSITY[avenues]);
   hasher.numbers([LOBBY_STATE_VERSION, MAX_LOBBY_STATE_BYTES, MAX_LOBBY_TICK, MAX_LOBBY_SPEED, MAX_LOBBY_POSITION, MAX_LOBBY_HEADING]);
   hasher.numbers([MAX_PLAYERS, SPAWN_DISTANCE, SPAWN_LANE_OFFSET]);
+  hasher.numbers([CAR_RESTITUTION, CONTACT_PASSES, CONTACT_EASE]);
+  hasher.numbers([CONTACT_SWEEPS, SWEEP_TOLERANCE, CONTACT_EASE_FROM, PIN_FREEDOM, SLIDE_HIT_SPEED, CONTACT_SLACK]);
   return hasher.value;
 }
 
 // One entry per version, kept as history. A fingerprint is never reused: a bump without a change is refused.
 const LOBBY_FINGERPRINTS: Record<number, number> = {
   1: 2733033796,
+  2: 389571738,
 };
 
 describe('lobby version', () => {
