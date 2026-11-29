@@ -37,7 +37,7 @@ import {
   type NetMember,
 } from './lobbyNet.ts';
 import { defaultLobbySettings, MAX_PLAYERS, type LobbySettings } from './lobbySettings.ts';
-import { addCar, createLobbyWorld, emptyLobbyState, hashLobbyState, lobbyInputs, type LobbyWorld } from './lobbyWorld.ts';
+import { addCar, createLobbyWorld, emptyLobbyState, hashLobbyState, lobbyInputs, startLobbyRace, type LobbyWorld } from './lobbyWorld.ts';
 import { LobbyLink, type LinkMesh } from '../app/lobbyLink.ts';
 import type { CityData } from './world.ts';
 
@@ -584,8 +584,9 @@ describe('lobby net: messages', () => {
     expect(encodeInputPacket(10, new Uint8Array(8)).length).toBe(15);
     const full = lobbyWorld();
     for (let slot = 0; slot < MAX_PLAYERS; slot++) addCar(full, slot);
+    expect(startLobbyRace(full, 1)).toBe(true); // the largest state has a race with eight racers
     expect(encodeSnapshot({ digest: 0, slots: Array.from({ length: MAX_PLAYERS }, (_, i) => peer(i)), state: full.state }).length).toBe(MAX_SNAPSHOT_BYTES);
-    expect(MAX_SNAPSHOT_BYTES).toBe(470);
+    expect(MAX_SNAPSHOT_BYTES).toBe(532);
   });
 
   it('refuse another protocol version, by name', () => {

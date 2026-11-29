@@ -27,17 +27,21 @@ import {
   LOBBY_BLOCKS,
   LOBBY_DOWNTOWN_DENSITY,
   LOBBY_DOWNTOWNS,
+  LOBBY_ROUTE_LENGTHS,
   LOBBY_SIZES,
   MAX_PLAYERS,
 } from './lobbySettings.ts';
+import { GRID_COLUMN_OFFSET, GRID_ROW_SPACING, LOBBY_RACE_GRACE, LOBBY_RACE_LIMIT, MAX_LOBBY_GATES } from './lobbyRace.ts';
+import { COUNTDOWN_TICKS } from './race.ts';
+import { ROUTE_LENGTHS } from './route.ts';
 import { Hasher } from './referenceRun.ts';
 import { LOBBY_CITY_DIGESTS, LOBBY_REFERENCE_HASH } from './referenceValues.ts';
 import { SIMULATION_VERSION } from './version.ts';
 
 // Everything that defines what a lobby's settings, roster and inputs produce beyond the single-player values (those
 // are SIMULATION_VERSION's): the scripted lobby run (on the default city and both extremes), the extreme cities'
-// digests, the tables lobby settings map onto city settings, the binary form, its bounds, the slots and spawn spots,
-// and car-against-car contact's constants.
+// digests, the tables lobby settings map onto city settings and route lengths, the binary form, its bounds, the slots and spawn spots,
+// car-against-car contact's constants and lobby races' (the grace, the limit, the gates, the grid, the countdown).
 export function lobbyFingerprint(): number {
   const hasher = new Hasher();
   hasher.number(LOBBY_REFERENCE_HASH);
@@ -48,10 +52,12 @@ export function lobbyFingerprint(): number {
     hasher.numbers([centreDensityChance, edgeDensityChance]);
   }
   for (const avenues of LOBBY_AVENUES) hasher.number(LOBBY_AVENUE_DENSITY[avenues]);
+  for (const routeLength of LOBBY_ROUTE_LENGTHS) hasher.number(ROUTE_LENGTHS[routeLength]);
   hasher.numbers([LOBBY_STATE_VERSION, MAX_LOBBY_STATE_BYTES, MAX_LOBBY_TICK, MAX_LOBBY_SPEED, MAX_LOBBY_POSITION, MAX_LOBBY_HEADING]);
   hasher.numbers([MAX_PLAYERS, SPAWN_DISTANCE, SPAWN_LANE_OFFSET]);
   hasher.numbers([CAR_RESTITUTION, CONTACT_PASSES, CONTACT_EASE]);
   hasher.numbers([CONTACT_SWEEPS, SWEEP_TOLERANCE, CONTACT_EASE_FROM, PIN_FREEDOM, SLIDE_HIT_SPEED, CONTACT_SLACK]);
+  hasher.numbers([LOBBY_RACE_GRACE, LOBBY_RACE_LIMIT, MAX_LOBBY_GATES, GRID_COLUMN_OFFSET, GRID_ROW_SPACING, COUNTDOWN_TICKS]);
   return hasher.value;
 }
 
@@ -59,6 +65,7 @@ export function lobbyFingerprint(): number {
 const LOBBY_FINGERPRINTS: Record<number, number> = {
   1: 2733033796,
   2: 389571738,
+  3: 2547896472,
 };
 
 describe('lobby version', () => {

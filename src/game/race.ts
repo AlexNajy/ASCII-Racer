@@ -29,7 +29,7 @@ export function createRace(route: Route, tick: number): Race {
   return { route, phase: 'countdown', startTick: tick, nextGate: 0, finishTick: -1 };
 }
 
-export function goTick(race: Race): number {
+export function goTick(race: Pick<Race, 'startTick'>): number {
   return race.startTick + COUNTDOWN_TICKS;
 }
 
@@ -40,7 +40,7 @@ export function raceTicks(race: Race, tick: number): number {
 }
 
 // What the countdown shows at world tick `tick`: 3, 2, 1, then 0 for go, null before the start or after go.
-export function countdownShown(race: Race, tick: number): number | null {
+export function countdownShown(race: Pick<Race, 'startTick'>, tick: number): number | null {
   const elapsed = tick - race.startTick;
   if (elapsed < 0) return null;
   if (elapsed < COUNTDOWN_TICKS) return Math.ceil((COUNTDOWN_TICKS - elapsed) / COUNTDOWN_STEP_TICKS);

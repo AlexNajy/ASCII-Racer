@@ -106,7 +106,7 @@ function forwardSpeed(car: Car): number {
 }
 
 // This tick's input for the world's car. Updates `state`; call once per tick, before stepWorld.
-export function driverInput(world: World, state: DriverState): CarInput {
+export function driverInput(world: Pick<World, 'race' | 'car'>, state: DriverState): CarInput {
   const { race, car } = world;
   if (!race || race.phase === 'countdown') return NO_INPUT;
   if (race.phase === 'finished') return { ...NO_INPUT, brake: forwardSpeed(car) > 0 ? 1 : 0 };

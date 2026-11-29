@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { CAR_LENGTH, CAR_WIDTH, createCar, DEFAULT_CAR_SETTINGS, type Car, type Impact } from './car.ts';
 import { subtract, type Rect } from './city.ts';
-import { driveRace } from './driver.ts';
+import { createDriver, driveRace, driverInput, type DriverState } from './driver.ts';
 import { codeInput, inputCode } from './inputLog.ts';
 import {
   addCar,
   captureLobbyState,
   copyLobbyState,
   createLobbyWorld,
+  endLobbyRace,
   decodeLobbyState,
   emptyLobbyState,
   encodeLobbyState,
@@ -23,6 +24,7 @@ import {
   MAX_LOBBY_TICK,
   removeCar,
   restoreLobbyState,
+  startLobbyRace,
   stepLobbyWorld,
   type LobbyState,
   type LobbyWorld,
@@ -36,7 +38,8 @@ import {
   MAX_PLAYERS,
   type LobbySettings,
 } from './lobbySettings.ts';
-import { COUNTDOWN_TICKS } from './race.ts';
+import { COUNTDOWN_TICKS, type RacePhase } from './race.ts';
+import { LOBBY_RACE_GRACE, lobbyRaceEvents, NO_TICK, racerTicks } from './lobbyRace.ts';
 import { cityDigest, Hasher, referenceInputs } from './referenceRun.ts';
 import { LOBBY_CITY_DIGESTS, LOBBY_REFERENCE_HASH } from './referenceValues.ts';
 import { ROUTE_LENGTHS } from './route.ts';
@@ -62,6 +65,7 @@ function freshLobby(settings: LobbySettings): LobbyWorld {
     lobbyWorlds.set(key, template);
   }
   const world = { ...template };
+  world.raceEvents = lobbyRaceEvents();
   world.state = emptyLobbyState();
   world.previousCars = Array.from({ length: MAX_PLAYERS }, () => null);
   world.impacts = Array.from({ length: MAX_PLAYERS }, () => null);
@@ -335,9 +339,9 @@ describe('lobby cities', () => {
 });
 
 // Runs the script rewinding 120 ticks at random points, checking every tick against `hashes`; gives the rewinds.
-function rewound(step: ScriptedTick, ticks: number, hashes: number[]): number {
+function rewound(step: ScriptedTick, ticks: number, hashes: number[], settings = medium(1)): number {
   const REWIND = 120;
-  const world = freshLobby(medium(1));
+  const world = freshLobby(settings);
   const snapshots: LobbyState[] = Array.from({ length: ticks }, emptyLobbyState);
   const random = createRandom(77);
   const inputs = lobbyInputs();
@@ -362,6 +366,163 @@ function rewound(step: ScriptedTick, ticks: number, hashes: number[]): number {
   return rewinds;
 }
 
+// A scripted lobby race on seed 1 with a short route: eight cars, the first four driven by the test driver, the rest
+// on their scripts; a racer leaves and its slot joins again mid-race; the race ends LOBBY_RACE_GRACE after the first
+// finish; a second race starts after it and is ended by the operation. The driver's inputs are recorded once, so the
+// run can be replayed through rewinds; everything else follows from the tick and the state.
+const RACE_SETTINGS: LobbySettings = { ...medium(1), routeLength: 'short' };
+const RACE_SEEDS = [1, 2] as const;
+const RACE_START = 120;
+const DRIVEN_SLOTS = [0, 1, 2, 3];
+const LEAVER = 6;
+const RACE_LEAVE = RACE_START + COUNTDOWN_TICKS + 600;
+const RACE_JOIN = RACE_LEAVE + 200;
+const SECOND_RACE_AFTER = 300; // ticks after the first race's end
+const SECOND_RACE_TICKS = COUNTDOWN_TICKS + 600; // until it is ended
+const RACE_RUN_AFTER = 300; // ticks of free driving after the second race
+
+function raceOperations(world: LobbyWorld): void {
+  const { tick, race } = world.state;
+  if (tick === 0) for (let slot = 0; slot < MAX_PLAYERS; slot++) addCar(world, slot);
+  if (tick === RACE_START) expect(startLobbyRace(world, RACE_SEEDS[0])).toBe(true);
+  if (tick === RACE_LEAVE) removeCar(world, LEAVER);
+  if (tick === RACE_JOIN) addCar(world, LEAVER);
+  if (race?.seed === RACE_SEEDS[0] && race.phase === 'ended' && tick === race.endTick + SECOND_RACE_AFTER) {
+    expect(startLobbyRace(world, RACE_SEEDS[1])).toBe(true);
+  }
+  if (race?.seed === RACE_SEEDS[1] && race.phase === 'running' && tick === race.startTick + SECOND_RACE_TICKS) endLobbyRace(world);
+}
+
+function raceRunOver(world: LobbyWorld): boolean {
+  const { race, tick } = world.state;
+  return race?.seed === RACE_SEEDS[1] && race.phase === 'ended' && tick >= race.endTick + RACE_RUN_AFTER;
+}
+
+// Keyboard inputs from the test driver for a racer, steering tapped as driveRace does.
+function racerCode(world: LobbyWorld, slot: number, driver: DriverState, carry: number[]): number {
+  const race = world.state.race!;
+  const racer = race.racers[slot]!;
+  const phase: RacePhase = race.phase === 'countdown' ? 'countdown' : race.phase === 'running' && racer.finishTick === NO_TICK ? 'running' : 'finished';
+  const car = world.state.cars[slot]!;
+  const input = driverInput({ car, race: { route: world.route!, phase, startTick: race.startTick, nextGate: racer.nextGate, finishTick: racer.finishTick } }, driver);
+  carry[slot]! += input.steer;
+  const steer = carry[slot]! >= 0.5 ? 1 : carry[slot]! <= -0.5 ? -1 : 0;
+  carry[slot]! -= steer;
+  return inputCode({ ...input, steer });
+}
+
+let recordedRace: Uint8Array[] | null = null;
+
+function raceCodes(): Uint8Array[] {
+  if (recordedRace) return recordedRace;
+  const world = freshLobby(RACE_SETTINGS);
+  const codes: Uint8Array[] = [];
+  let drivers: DriverState[] = [];
+  let carry: number[] = [];
+  let startTick = NO_TICK;
+  for (raceOperations(world); !raceRunOver(world); raceOperations(world)) {
+    const { tick, race } = world.state;
+    if (race && race.startTick !== startTick) {
+      startTick = race.startTick;
+      drivers = Array.from({ length: MAX_PLAYERS }, createDriver);
+      carry = new Array<number>(MAX_PLAYERS).fill(0);
+    }
+    const inputs = lobbyInputs();
+    for (let slot = 0; slot < MAX_PLAYERS; slot++) {
+      const racer = race?.racers[slot];
+      const driven = DRIVEN_SLOTS.includes(slot) && racer && !racer.left;
+      inputs[slot] = driven ? racerCode(world, slot, drivers[slot]!, carry) : SCRIPTS[slot]![tick % SCRIPT_TICKS]!;
+    }
+    codes.push(inputs);
+    stepLobbyWorld(world, inputs);
+  }
+  return (recordedRace = codes);
+}
+
+function raceTick(world: LobbyWorld, inputs: Uint8Array): (Impact | null)[] {
+  raceOperations(world);
+  inputs.set(raceCodes()[world.state.tick]!);
+  return stepLobbyWorld(world, inputs);
+}
+
+// The state's hash after every tick, and one hash over them, every impact and every race event.
+function raceRun(world: LobbyWorld): { hashes: number[]; hash: number } {
+  const ticks = raceCodes().length;
+  const inputs = lobbyInputs();
+  const hashes: number[] = [];
+  const hasher = new Hasher();
+  while (world.state.tick < ticks) {
+    const tick = world.state.tick;
+    raceTick(world, inputs).forEach((impact, slot) => {
+      if (impact) hasher.numbers([tick, slot, impact.speed, impact.normalX, impact.normalZ]);
+    });
+    const { countdown, gates, finished, ended } = world.raceEvents;
+    hasher.numbers([countdown ?? -1, ...gates, ...finished, ended ? 1 : 0]);
+    hashes.push(hashLobbyState(world.state));
+    hasher.number(hashes[hashes.length - 1]!);
+  }
+  return { hashes, hash: hasher.value };
+}
+
+describe('lobby world: a scripted race', { timeout: 60000 }, () => {
+  it('starts, loses a racer, takes a joiner, finishes, ends by the grace, and a second race is ended', () => {
+    const world = freshLobby(RACE_SETTINGS);
+    const ticks = raceCodes().length;
+    let first: { finishes: (number | null)[]; endTick: number; startTick: number; firstFinish: number } | null = null;
+    const inputs = lobbyInputs();
+    let refused = 0;
+    while (world.state.tick < ticks) {
+      raceTick(world, inputs);
+      if (!decodeLobbyState(encodeLobbyState(world.state), world).ok) refused++;
+      const { race } = world.state;
+      if (race?.seed === RACE_SEEDS[0] && race.phase === 'ended' && !first) {
+        const finishes = race.racers.map((_, slot) => racerTicks(race, slot));
+        const firstFinish = Math.min(...race.racers.map((racer) => (racer!.finishTick === NO_TICK ? Infinity : racer!.finishTick)));
+        first = { finishes, endTick: race.endTick, startTick: race.startTick, firstFinish };
+        expect(race.racers[LEAVER]!.left).toBe(true);
+      }
+    }
+    expect(refused).toBe(0);
+    expect(first).not.toBeNull();
+    expect(first!.startTick).toBe(RACE_START);
+    expect(first!.endTick).toBe(first!.firstFinish + LOBBY_RACE_GRACE);
+    expect(first!.finishes[LEAVER]).toBeNull();
+    expect(first!.finishes.filter((ticks) => ticks !== null).length).toBeGreaterThanOrEqual(2);
+    const second = world.state.race!;
+    expect(second.seed).toBe(RACE_SEEDS[1]);
+    expect(second.endTick).toBe(second.startTick + SECOND_RACE_TICKS);
+    expect(second.racers.every(Boolean)).toBe(true);
+  });
+
+  it('gives the same hashes from scratch, after rewinds and from a decoded state at any point', () => {
+    const { hashes } = raceRun(freshLobby(RACE_SETTINGS));
+    expect(raceRun(createLobbyWorld(RACE_SETTINGS, false)).hashes).toEqual(hashes);
+    expect(rewound(raceTick, hashes.length, hashes, RACE_SETTINGS)).toBeGreaterThan(50);
+    const world = freshLobby(RACE_SETTINGS);
+    const inputs = lobbyInputs();
+    const random = createRandom(11);
+    let decoded = 0;
+    while (world.state.tick < hashes.length) {
+      if (random() < 0.002) {
+        const bytes = encodeLobbyState(world.state);
+        const other = freshLobby(RACE_SETTINGS);
+        const result = decodeLobbyState(bytes, other);
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        restoreLobbyState(other, result.state);
+        for (let i = 0; i < 120 && other.state.tick < hashes.length; i++) {
+          const at = other.state.tick;
+          raceTick(other, inputs);
+          expect(hashLobbyState(other.state)).toBe(hashes[at]);
+        }
+        decoded++;
+      }
+      raceTick(world, inputs);
+    }
+    expect(decoded).toBeGreaterThan(5);
+  });
+});
+
 describe('lobby world: determinism', { timeout: 60000 }, () => {
   const settings = medium(1);
   const base = () => scriptedRun(freshLobby(settings));
@@ -380,6 +541,7 @@ describe('lobby world: determinism', { timeout: 60000 }, () => {
       expect(other.impacts).toBeGreaterThan(5);
       hasher.number(other.hash);
     }
+    hasher.number(raceRun(freshLobby(RACE_SETTINGS)).hash);
     const hash = hasher.value;
     expect(
       hash,
@@ -574,7 +736,7 @@ describe('lobby state binary form', () => {
     const bytes = encodeLobbyState(state);
     const occupied = state.cars.filter(Boolean).length;
     expect(occupied).toBe(8);
-    expect(bytes.length).toBe(MAX_LOBBY_STATE_BYTES);
+    expect(bytes.length).toBe(7 + 8 * 49 + 1); // the largest state has a race too (lobbyRace.test.ts)
     const decoded = decodeLobbyState(bytes);
     expect(decoded.ok).toBe(true);
     if (!decoded.ok) return;
@@ -585,7 +747,7 @@ describe('lobby state binary form', () => {
     const empty = emptyLobbyState();
     empty.tick = MAX_LOBBY_TICK - 1;
     const emptyBytes = encodeLobbyState(empty);
-    expect(emptyBytes.length).toBe(7);
+    expect(emptyBytes.length).toBe(8);
     expect(decodeLobbyState(emptyBytes)).toEqual({ ok: true, state: empty });
   });
 
@@ -639,7 +801,9 @@ describe('lobby state binary form', () => {
     expect(with_((b) => (b[0] = LOBBY_STATE_VERSION + 1))).toEqual({ ok: false, fault: 'version' });
     expect(with_((b) => (b[4] = 0x80))).toEqual({ ok: false, fault: 'tick' });
     expect(with_((b) => (b[5] = MAX_PLAYERS + 1))).toEqual({ ok: false, fault: 'slots' });
-    expect(with_((b) => (b[6] = 0x7f))).toEqual({ ok: false, fault: 'length' });
+    const one = emptyLobbyState();
+    one.cars[0] = createCar(0, 0, 0);
+    expect(with_((b) => (b[6] = 0x03), encodeLobbyState(one))).toEqual({ ok: false, fault: 'length' });
     expect(with_((b) => new DataView(b.buffer).setFloat64(7 + 49 * 2 + 16, Infinity, true))).toEqual({ ok: false, fault: 'number' });
     expect(with_((b) => new DataView(b.buffer).setFloat64(7, NaN, true))).toEqual({ ok: false, fault: 'number' });
     expect(with_((b) => (b[7 + 48] = 2))).toEqual({ ok: false, fault: 'drifting' });
