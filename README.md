@@ -203,5 +203,6 @@ npm run backend:stop   # stop it
 - [ ] **20. Release**
   - [ ] Page title, description, social preview image, favicon
   - [ ] Performance pass: 60 fps at default settings, first load size and time
+  - [ ] Narrow gaps: a car steering in a gap barely wider than itself sinks into the buildings beside it and can come out the other side (collisions never turn the car); a car must never end up inside a building. Single-player physics: needs a simulation version bump and new reference values, deployed with the server
   - [ ] Play through every mode from the built site and fix what breaks
   - [ ] README: what the game is, how to play, the link
