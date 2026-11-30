@@ -606,6 +606,8 @@ if (lobbyMeshDebug) {
       hashAt: (tick: number) => lobbyLink?.hashes.get(tick) ?? null,
       setLoss: (share: number) => (lobbyNetFaults!.loss = share),
       thrown: () => lobbyThrown!.splice(0),
+      startRace: () => lobbyLink?.startRace() ?? false,
+      endRace: () => lobbyLink?.endRace() ?? false,
     },
   });
 }
@@ -1064,6 +1066,7 @@ function startLobbyNet(state: Extract<GameState, { kind: 'lobby' }>) {
     members: () => lobbySession?.view().members ?? [],
     now: () => performance.now(),
     input: lobbyInput,
+    random: randomUnit,
     stepped: (lobby, slot) => showLobbyCar(lobby, slot, true),
     restored: (lobby, slot) => showLobbyCar(lobby, slot, false, true),
     impacts: lobbyImpacts,
@@ -1102,6 +1105,11 @@ function lobbyNetState() {
     pumps: { ...lobbyLink.pumps },
     cars: state.cars.map((car) => car && { x: car.x, z: car.z, heading: car.heading, speed: Math.hypot(car.velocityX, car.velocityZ) }),
     shownCars: lobbyLink.world().state.cars.map((car) => car && { x: car.x, z: car.z, heading: car.heading, speed: Math.hypot(car.velocityX, car.velocityZ) }),
+    race: structuredClone(lobbyLink.confirmedRace()),
+    shownRace: structuredClone(lobbyLink.race()),
+    racePeers: [...lobbyLink.racePeers()],
+    gates: lobbyLink.route()?.gates.length ?? null,
+    ownCar: structuredClone(lobbyLink.world().state.cars[lobbyLink.ownSlot()] ?? null),
   };
 }
 

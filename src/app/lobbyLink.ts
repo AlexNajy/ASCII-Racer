@@ -1,5 +1,7 @@
+import type { LobbyRace, LobbyRaceEvents } from '../game/lobbyRace.ts';
 import { hashLobbyState, type LobbyWorld } from '../game/lobbyWorld.ts';
-import { LobbyGuest, LobbyHost, type GuestStatus, type NetMember } from '../game/lobbyNet.ts';
+import { hasRaceEvents, LobbyGuest, LobbyHost, type GuestStatus, type NetMember } from '../game/lobbyNet.ts';
+import type { Route } from '../game/route.ts';
 import type { LinkState, PeerLink } from './peerMesh.ts';
 
 // The lobby simulation (game/lobbyNet.ts) on the peer mesh: the host's or guest's state machine gets the mesh's
@@ -24,12 +26,20 @@ export interface LobbyLinkDeps {
   members(): readonly { peer: string; role: string }[]; // the lobby's, the player among them
   now(): number; // ms, monotonic
   input(): number; // the player's input code now
+  random(): number; // 0 to 1: the host's route seeds
   // What the screen shows was stepped to a tick for the first time (the host's step, a guest's first prediction of
   // it): its pose and drift sparks; `slot` the player's, -1 while it has none.
   stepped(world: LobbyWorld, slot: number): void;
   restored(world: LobbyWorld, slot: number): void; // changed otherwise: a replayed step, a swap or a rebase
   // A confirmed step (the host's own): its impacts (`world.impacts`) to throw where its cars are, each tick once.
   impacts(world: LobbyWorld, slot: number): void;
+  // The confirmed race (`world.state.race`) may have changed: after a confirmed step that did something to it
+  // (`world.raceEvents`: countdown, gates, finishes, `ended` also for the host's end; each confirmed tick once) and
+  // after every snapshot restored (its events empty: a finish or end it jumped over is only in the state).
+  raceConfirmed?(world: LobbyWorld, slot: number): void;
+  // What a step of the shown state did to the race, each countdown number, gate and finish once per race however often
+  // a guest replays it (for sounds and the HUD); `ended` always false.
+  raceShown?(events: LobbyRaceEvents, world: LobbyWorld, slot: number): void;
   corrected?(slot: number, dx: number, dz: number, heading: number): void; // a guest's other car moved by a replay
   rosterChanged?(slot: number): void; // a guest's confirmed frame added or removed the slot's car
   every(callback: () => void, ms: number): () => void; // a repeating timer; returns its cancel
@@ -70,20 +80,23 @@ export class LobbyLink {
       transport,
       now: deps.now,
       input: deps.input,
+      raceShown: deps.raceShown,
       stepped: (world: LobbyWorld) => {
         record(world);
         const own = this.net.slots.indexOf(deps.self);
         deps.impacts(world, own);
+        if (deps.raceConfirmed && hasRaceEvents(world.raceEvents)) deps.raceConfirmed(world, own);
         if (host) deps.stepped(world, own);
       },
       restored: (world: LobbyWorld) => {
         this.hashes.clear();
         record(world);
         if (host) deps.restored(world, this.ownSlot());
+        deps.raceConfirmed?.(world, this.net.slots.indexOf(deps.self));
       },
     };
     this.net = host
-      ? new LobbyHost({ ...common, members: () => this.netMembers() })
+      ? new LobbyHost({ ...common, members: () => this.netMembers(), random: deps.random })
       : new LobbyGuest({
           ...common,
           host: deps.host,
@@ -126,6 +139,35 @@ export class LobbyLink {
 
   slots(): readonly (string | null)[] {
     return this.net instanceof LobbyHost ? this.net.slots : this.net.shownSlots();
+  }
+
+  // The host's: a race on a random route, or the end of the one counting down or running, a few ticks ahead; false
+  // when it can't (lobbyNet.ts) and always for a guest.
+  startRace(): boolean {
+    return !this.closed && this.net instanceof LobbyHost && this.net.startRace();
+  }
+
+  endRace(): boolean {
+    return !this.closed && this.net instanceof LobbyHost && this.net.endRace();
+  }
+
+  // The race and its route as shown (a guest's prediction): phase, countdown, each racer's next gate.
+  race(): LobbyRace | null {
+    return this.world().state.race;
+  }
+
+  route(): Route | null {
+    return this.world().route;
+  }
+
+  // The confirmed race (the host's state): finish times, results and the end come from this one only.
+  confirmedRace(): LobbyRace | null {
+    return this.net.world.state.race;
+  }
+
+  // Who drove each racer slot of the confirmed race at its start (slots are reused once a racer leaves).
+  racePeers(): readonly (string | null)[] {
+    return this.net.racePeers;
   }
 
   // A guest's link to its host; the host's own is always open.

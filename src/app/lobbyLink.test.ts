@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { defaultLobbySettings } from '../game/lobbySettings.ts';
 import { createLobbyWorld, type LobbyWorld } from '../game/lobbyWorld.ts';
-import { LobbyGuest, LobbyHost, TICK_MS } from '../game/lobbyNet.ts';
+import { hasRaceEvents, LobbyGuest, LobbyHost, TICK_MS } from '../game/lobbyNet.ts';
+import type { LobbyRaceEvents } from '../game/lobbyRace.ts';
 import { LobbyLink, PUMP_MS, type LinkMesh } from './lobbyLink.ts';
 import type { LinkState, PeerLink } from './peerMesh.ts';
 
@@ -77,6 +78,9 @@ function setup() {
     { peer: GUEST, role: 'guest' },
   ];
   const steps = { host: 0, guest: 0 };
+  const reports = { host: [] as string[], guest: [] as string[] };
+  const confirmed = { host: [] as string[], guest: [] as string[] };
+  const text = (events: LobbyRaceEvents) => JSON.stringify(events);
   const link = (role: 'host' | 'guest', self: string, mesh: FakeMesh) =>
     new LobbyLink({
       role,
@@ -87,9 +91,13 @@ function setup() {
       members: () => members,
       now: () => time,
       input: () => 1,
+      random: () => 0.5,
       stepped: () => steps[role]++,
       restored: () => {},
       impacts: () => {},
+      raceShown: (events, shown) => reports[role].push(`${shown.state.tick} ${text(events)}`),
+      // After a step that reported something, or (no events) after a snapshot.
+      raceConfirmed: (confirmedWorld) => confirmed[role].push(hasRaceEvents(confirmedWorld.raceEvents) ? `${confirmedWorld.state.tick} ${text(confirmedWorld.raceEvents)}` : 'restored'),
       every: (callback) => {
         timers.add(callback);
         return () => timers.delete(callback);
@@ -104,7 +112,7 @@ function setup() {
       for (const timer of [...timers]) timer();
     }
   };
-  return { host, guest, run, timers, hostMesh, guestMesh, meshes, steps, setMembers: (list: typeof members) => (members = list) };
+  return { host, guest, run, timers, hostMesh, guestMesh, meshes, steps, reports, confirmed, setMembers: (list: typeof members) => (members = list) };
 }
 
 describe('LobbyLink', () => {
@@ -145,5 +153,30 @@ describe('LobbyLink', () => {
     guest.close();
     expect(timers.size).toBe(0);
     expect(hostMesh.inputs.size + hostMesh.control.size + guestMesh.inputs.size + guestMesh.control.size).toBe(0);
+  });
+
+  it("the host starts and ends a race; both sides read it, its reports and who raced", () => {
+    const { host, guest, run, reports, confirmed } = setup();
+    run(1_000);
+    expect(guest.startRace()).toBe(false);
+    expect(host.startRace()).toBe(true);
+    run(4_000);
+    for (const link of [host, guest]) {
+      expect(link.race()?.phase).toBe('running');
+      expect(link.route()?.gates.length).toBeGreaterThan(0);
+      expect(link.confirmedRace()?.racers.map(Boolean).slice(0, 2)).toEqual([true, true]);
+      expect(link.racePeers().slice(0, 2)).toEqual([HOST, GUEST]);
+    }
+    expect(host.endRace()).toBe(true);
+    expect(guest.endRace()).toBe(false);
+    run(500);
+    expect(guest.confirmedRace()).toEqual(host.confirmedRace());
+    expect(host.confirmedRace()!.phase).toBe('ended');
+    for (const role of ['host', 'guest'] as const) {
+      const countdown = reports[role].map((line) => JSON.parse(line.slice(line.indexOf(' ') + 1)).countdown).filter((value) => value !== null);
+      expect(countdown, role).toEqual([3, 2, 1, 0]);
+      expect(confirmed[role].filter((line) => line.includes('"ended":true')).length, role).toBe(1);
+    }
+    expect(confirmed.guest).toEqual(['restored', ...confirmed.host]); // its join's snapshot, then every step
   });
 });

@@ -1,6 +1,7 @@
 import { NO_INPUT } from './carInput.ts';
 import { TICKS_PER_SECOND } from './clock.ts';
 import { inputCode, isInputCode } from './inputLog.ts';
+import { clearRaceEvents, lobbyRaceEvents, type LobbyRaceEvents } from './lobbyRace.ts';
 import { MAX_PLAYERS, serialiseLobbySettings } from './lobbySettings.ts';
 import {
   addCar,
@@ -8,25 +9,31 @@ import {
   createLobbyWorld,
   decodeLobbyState,
   encodeLobbyState,
+  endLobbyRace,
   hashLobbyState,
   lobbyInputs,
+  lobbyRoute,
+  lobbyStateFits,
   MAX_LOBBY_STATE_BYTES,
   MAX_LOBBY_TICK,
+  MAX_ROUTE_SEED,
   removeCar,
   restoreLobbyState,
+  startLobbyRace,
   stepLobbyWorld,
   type LobbyState,
   type LobbyWorld,
 } from './lobbyWorld.ts';
 
 // The lobby simulation over the links: a star through the host. The host is the sequencer: every tick it builds one
-// frame (each slot's input code, the roster events taking effect that tick, now and then the state hash), steps its
+// frame (each slot's input code, the roster events and the race start or end taking effect that tick, now and then
+// the state hash), steps its
 // world with it and sends it to every guest with the frames before it. Guests send the host their inputs for coming
 // ticks and apply the frames strictly in tick order, each once; a gap, a hash that differs or a frame that doesn't
 // fit makes them ask for a snapshot. Pure: the clock, the input and the transport are given, so N clients run in
 // Node over a simulated network. Everything received is untrusted and parsed with bounds; nothing here throws on it.
 
-export const LOBBY_NET_VERSION = 1; // in every message; another one is refused
+export const LOBBY_NET_VERSION = 2; // in every message; another one is refused
 export const TICK_MS = 1000 / TICKS_PER_SECOND;
 export const MAX_PACKET_BYTES = 1_200; // the mesh's inputs channel limit (MAX_INPUTS_BYTES)
 export const MAX_CONTROL_MESSAGE_BYTES = 16_384; // and its control channel's
@@ -35,6 +42,15 @@ export const FRAME_REDUNDANCY = 8; // frames per packet in steady play: up to 7 
 export const INPUT_REDUNDANCY = 8; // a guest's inputs per packet, the newest last
 export const HASH_EVERY = 30; // ticks between hashes in the frames (twice a second)
 export const JOIN_LEAD = 6; // ticks from the host deciding a join to the frame it takes effect in
+export const RACE_LEAD = JOIN_LEAD; // and a race start or end
+export const RACE_SEED_TRIES = 10; // route seeds the host tries for a start
+// World ticks from one race start to the next at least: the host schedules none closer and a guest takes none.
+export const MIN_RACE_START_GAP = 3 * TICKS_PER_SECOND;
+// Routes a guest generates for seeds from the host (up to 30 ms each on the worst city): ROUTE_BURST at once, one more
+// every ROUTE_REFILL_MS of its clock (three times the fastest honest start rate). A start or snapshot past it waits,
+// held, until there is one; a seed the guest knows costs nothing.
+export const ROUTE_BURST = 3;
+export const ROUTE_REFILL_MS = 1_000;
 export const ROSTER_POLL_TICKS = 6; // the host reads the members and their links this often
 export const LINK_GRACE_TICKS = 5 * TICKS_PER_SECOND; // a guest whose link is down this long loses its car
 export const MAX_HOST_TICKS_PER_PUMP = 2 * TICKS_PER_SECOND; // a late host catches up at most this much per call
@@ -107,6 +123,8 @@ const SNAPSHOT_HEADER = 7; // type, version, settings digest u32, slot mask
 const PEER_BYTES = 8;
 const HASH_FLAG = 1;
 const EVENTS_FLAG = 2;
+const START_FLAG = 4;
+const END_FLAG = 8;
 const ADD_BIT = 0x80;
 const SLOT_BITS = 0x07;
 const MAX_EVENTS = 2 * MAX_PLAYERS;
@@ -123,9 +141,12 @@ export interface RosterEvent {
   peer: string | null; // the player whose car joins the slot; null removes the slot's car
 }
 
+export type RaceOp = { kind: 'start'; seed: number } | { kind: 'end' };
+
 export interface Frame {
   tick: number; // the state's tick it is applied to
-  events: RosterEvent[]; // applied in order before the step
+  events: RosterEvent[]; // applied in order before the race operation and the step
+  race: RaceOp | null; // applied after the events, before the step
   mask: number; // occupied slots after the events
   codes: Uint8Array; // MAX_PLAYERS input codes, NO_INPUT for empty slots
   hash: number | null; // hashLobbyState of the state before the frame (tick = this tick)
@@ -144,6 +165,11 @@ export interface LobbyNetDeps {
   input(): number; // the player's input code now, sampled once per tick it is needed for
   stepped?(world: LobbyWorld): void; // after every step
   restored?(world: LobbyWorld): void; // after a snapshot replaced the state
+  // What a step did to the race that wasn't reported for that race before: countdown, gates and finishes, each once
+  // however often a tick is replayed (`ended` always false: an end is the confirmed state's). A guest's come from its
+  // predicted steps, and from its confirmed ones for what no prediction stepped (the countdown's 3 after a start, a
+  // gate the prediction missed), late by its horizon; `world` is the one stepped.
+  raceShown?(events: LobbyRaceEvents, world: LobbyWorld, ownSlot: number): void;
 }
 
 export interface NetMember {
@@ -153,6 +179,7 @@ export interface NetMember {
 
 export interface HostDeps extends LobbyNetDeps {
   members(): readonly NetMember[]; // the lobby's other members, polled every ROSTER_POLL_TICKS
+  random(): number; // 0 to 1, for route seeds
 }
 
 export interface GuestDeps extends LobbyNetDeps {
@@ -194,11 +221,11 @@ function view(bytes: Uint8Array): DataView {
   return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
-// A frame's binary form: the slot mask after the events, a flags byte (hash, events), then the events (a count and
-// per event a byte: 0x80 for a join, the slot in the low 3 bits; a join's 8-byte peer id after it), one input code
-// per occupied slot in slot order, and the hash as a uint32 LE.
+// A frame's binary form: the slot mask after the events, a flags byte (hash, events, race start, race end), then the
+// events (a count and per event a byte: 0x80 for a join, the slot in the low 3 bits; a join's 8-byte peer id after
+// it), a start's route seed as a uint32 LE, one input code per occupied slot in slot order, and the hash as a uint32 LE.
 export function frameBytes(frame: Frame): number {
-  let size = 2 + popcount(frame.mask) + (frame.hash === null ? 0 : 4);
+  let size = 2 + popcount(frame.mask) + (frame.hash === null ? 0 : 4) + (frame.race?.kind === 'start' ? 4 : 0);
   if (frame.events.length > 0) size += 1 + frame.events.reduce((sum, event) => sum + 1 + (event.peer === null ? 0 : PEER_BYTES), 0);
   return size;
 }
@@ -206,7 +233,8 @@ export function frameBytes(frame: Frame): number {
 export function encodeFrame(frame: Frame): Uint8Array {
   const bytes = new Uint8Array(frameBytes(frame));
   bytes[0] = frame.mask;
-  bytes[1] = (frame.hash === null ? 0 : HASH_FLAG) | (frame.events.length > 0 ? EVENTS_FLAG : 0);
+  const race = frame.race;
+  bytes[1] = (frame.hash === null ? 0 : HASH_FLAG) | (frame.events.length > 0 ? EVENTS_FLAG : 0) | (race ? (race.kind === 'start' ? START_FLAG : END_FLAG) : 0);
   let offset = 2;
   if (frame.events.length > 0) {
     bytes[offset++] = frame.events.length;
@@ -218,6 +246,10 @@ export function encodeFrame(frame: Frame): Uint8Array {
       }
     }
   }
+  if (race?.kind === 'start') {
+    view(bytes).setUint32(offset, race.seed, true);
+    offset += 4;
+  }
   for (let slot = 0; slot < MAX_PLAYERS; slot++) if (frame.mask & (1 << slot)) bytes[offset++] = frame.codes[slot]!;
   if (frame.hash !== null) view(bytes).setUint32(offset, frame.hash, true);
   return bytes;
@@ -228,7 +260,7 @@ function decodeFrame(bytes: Uint8Array, offset: number, tick: number, at: { end:
   if (offset + 2 > bytes.length) return null;
   const mask = bytes[offset]!;
   const flags = bytes[offset + 1]!;
-  if (mask > ALL_SLOTS || flags & ~(HASH_FLAG | EVENTS_FLAG)) return null;
+  if (mask > ALL_SLOTS || flags & ~(HASH_FLAG | EVENTS_FLAG | START_FLAG | END_FLAG) || (flags & START_FLAG && flags & END_FLAG)) return null;
   offset += 2;
   const events: RosterEvent[] = [];
   if (flags & EVENTS_FLAG) {
@@ -248,6 +280,12 @@ function decodeFrame(bytes: Uint8Array, offset: number, tick: number, at: { end:
       offset += PEER_BYTES;
     }
   }
+  let race: RaceOp | null = flags & END_FLAG ? { kind: 'end' } : null;
+  if (flags & START_FLAG) {
+    if (offset + 4 > bytes.length) return null;
+    race = { kind: 'start', seed: view(bytes).getUint32(offset, true) };
+    offset += 4;
+  }
   const codes = lobbyInputs();
   for (let slot = 0; slot < MAX_PLAYERS; slot++) {
     if (!(mask & (1 << slot))) continue;
@@ -263,7 +301,7 @@ function decodeFrame(bytes: Uint8Array, offset: number, tick: number, at: { end:
     offset += 4;
   }
   at.end = offset;
-  return { tick, events, mask, codes, hash };
+  return { tick, events, race, mask, codes, hash };
 }
 
 export interface FramesPacket {
@@ -373,57 +411,86 @@ export function decodeHello(bytes: Uint8Array): Decoded<null> {
 export interface Snapshot {
   digest: number; // settingsDigest of the host's world
   slots: (string | null)[]; // the player in each occupied slot
+  racePeers: (string | null)[]; // the player in each racer slot of the state's race at its start
   state: LobbyState;
 }
 
-// type, version, settings digest u32, slot mask, an 8-byte peer id per occupied slot, then encodeLobbyState's bytes.
+function writePeers(bytes: Uint8Array, offset: number, peers: readonly (string | null)[]): number {
+  let mask = 0;
+  for (let slot = 0; slot < MAX_PLAYERS; slot++) if (peers[slot] !== null && peers[slot] !== undefined) mask |= 1 << slot;
+  bytes[offset++] = mask;
+  for (let slot = 0; slot < MAX_PLAYERS; slot++) {
+    if (!(mask & (1 << slot))) continue;
+    writePeer(bytes, offset, peers[slot]!);
+    offset += PEER_BYTES;
+  }
+  return offset;
+}
+
+// A slot mask byte and an 8-byte peer id per slot in it, all different; null when it doesn't fit.
+function readPeers(bytes: Uint8Array, at: { end: number }): (string | null)[] | null {
+  let offset = at.end;
+  if (offset >= bytes.length) return null;
+  const mask = bytes[offset++]!;
+  if (mask > ALL_SLOTS) return null;
+  const peers: (string | null)[] = Array.from({ length: MAX_PLAYERS }, () => null);
+  for (let slot = 0; slot < MAX_PLAYERS; slot++) {
+    if (!(mask & (1 << slot))) continue;
+    if (offset + PEER_BYTES > bytes.length) return null;
+    const peer = readPeer(bytes, offset);
+    if (peers.includes(peer)) return null;
+    peers[slot] = peer;
+    offset += PEER_BYTES;
+  }
+  at.end = offset;
+  return peers;
+}
+
+// type, version, settings digest u32, then the slot mask and an 8-byte peer id per occupied slot, the same for the
+// race's racers (who drove each at the start), then encodeLobbyState's bytes.
 export function encodeSnapshot(snapshot: Snapshot): Uint8Array {
   const state = encodeLobbyState(snapshot.state);
-  let mask = 0;
-  for (let slot = 0; slot < MAX_PLAYERS; slot++) if (snapshot.slots[slot] !== null) mask |= 1 << slot;
-  const bytes = new Uint8Array(SNAPSHOT_HEADER + popcount(mask) * PEER_BYTES + state.length);
+  const bytes = new Uint8Array(MAX_SNAPSHOT_BYTES);
   bytes[0] = SNAPSHOT_MESSAGE;
   bytes[1] = LOBBY_NET_VERSION;
   view(bytes).setUint32(2, snapshot.digest, true);
-  bytes[6] = mask;
-  let offset = SNAPSHOT_HEADER;
-  for (let slot = 0; slot < MAX_PLAYERS; slot++) {
-    if (!(mask & (1 << slot))) continue;
-    writePeer(bytes, offset, snapshot.slots[slot]!);
-    offset += PEER_BYTES;
-  }
+  let offset = writePeers(bytes, 6, snapshot.slots);
+  offset = writePeers(bytes, offset, snapshot.racePeers);
   bytes.set(state, offset);
-  return bytes;
+  return bytes.slice(0, offset + state.length);
 }
 
-export const MAX_SNAPSHOT_BYTES = SNAPSHOT_HEADER + MAX_PLAYERS * PEER_BYTES + MAX_LOBBY_STATE_BYTES;
+export const MAX_SNAPSHOT_BYTES = SNAPSHOT_HEADER + 1 + 2 * MAX_PLAYERS * PEER_BYTES + MAX_LOBBY_STATE_BYTES;
 
-export function decodeSnapshot(bytes: Uint8Array): Decoded<Snapshot> {
+// With the world the state is for, its race is checked against the route its seed gives there (a route generated
+// once per seed); without it, that must be done before it is restored (lobbyStateFits).
+export function decodeSnapshot(bytes: Uint8Array, world?: LobbyWorld): Decoded<Snapshot> {
   const head = header(bytes, SNAPSHOT_MESSAGE, SNAPSHOT_HEADER);
   if (!head.ok) return head;
   if (bytes.length > MAX_SNAPSHOT_BYTES) return SHAPE;
   const digest = view(bytes).getUint32(2, true);
-  const mask = bytes[6]!;
-  if (mask > ALL_SLOTS) return SHAPE;
-  const slots: (string | null)[] = Array.from({ length: MAX_PLAYERS }, () => null);
-  let offset = SNAPSHOT_HEADER;
-  for (let slot = 0; slot < MAX_PLAYERS; slot++) {
-    if (!(mask & (1 << slot))) continue;
-    if (offset + PEER_BYTES > bytes.length) return SHAPE;
-    const peer = readPeer(bytes, offset);
-    if (slots.includes(peer)) return SHAPE;
-    slots[slot] = peer;
-    offset += PEER_BYTES;
-  }
-  const decoded = decodeLobbyState(bytes.subarray(offset));
+  const at = { end: 6 };
+  const slots = readPeers(bytes, at);
+  const racePeers = slots && readPeers(bytes, at);
+  if (!slots || !racePeers) return SHAPE;
+  const decoded = decodeLobbyState(bytes.subarray(at.end), world);
   if (!decoded.ok) return SHAPE;
-  for (let slot = 0; slot < MAX_PLAYERS; slot++) if ((decoded.state.cars[slot] !== null) !== (slots[slot] !== null)) return SHAPE;
-  return { ok: true, value: { digest, slots, state: decoded.state } };
+  const { state } = decoded;
+  for (let slot = 0; slot < MAX_PLAYERS; slot++) {
+    if ((state.cars[slot] !== null) !== (slots[slot] !== null)) return SHAPE;
+    const racer = state.race?.racers[slot] ?? null;
+    if ((racer !== null) !== (racePeers[slot] !== null)) return SHAPE;
+    // A racer still in the race is the car its player had at the start.
+    if (racer && !racer.left && racePeers[slot] !== slots[slot]) return SHAPE;
+  }
+  return { ok: true, value: { digest, slots, racePeers, state } };
 }
 
 // Whether a frame fits the world and roster it is applied to: each join into an empty slot of a player not already
-// in, each removal of an occupied slot, the mask the occupancy after them. Changes nothing.
-export function frameFits(world: LobbyWorld, slots: readonly (string | null)[], frame: Frame): boolean {
+// in, each removal of an occupied slot, the mask the occupancy after them; an end of a race counting down or running,
+// a start with a car present, at least MIN_RACE_START_GAP after the last start, with a route on this city. `afford`
+// is asked before a route not generated yet is. Changes nothing but the world's route cache.
+export function frameFits(world: LobbyWorld, slots: readonly (string | null)[], frame: Frame, afford: (seed: number) => boolean = () => true): boolean {
   if (frame.tick !== world.state.tick) return false;
   const roster = [...slots];
   for (const { slot, peer } of frame.events) {
@@ -439,17 +506,92 @@ export function frameFits(world: LobbyWorld, slots: readonly (string | null)[], 
   roster.forEach((peer, slot) => {
     if (peer !== null) mask |= 1 << slot;
   });
-  return mask === frame.mask;
+  if (mask !== frame.mask) return false;
+  const { race } = frame;
+  const last = world.state.race;
+  if (!race) return true;
+  if (race.kind === 'end') return last !== null && last.phase !== 'ended';
+  const { seed } = race;
+  if (!Number.isInteger(seed) || seed < 0 || seed > MAX_ROUTE_SEED || mask === 0) return false;
+  if (last && frame.tick - last.startTick < MIN_RACE_START_GAP) return false;
+  return afford(seed) && lobbyRoute(world, seed) !== null;
 }
 
-// Applies a frame that fits: the roster events, then one step.
-function applyFrame(world: LobbyWorld, slots: (string | null)[], frame: Frame): void {
+// Applies a frame that fits: the roster events, the race operation (a start records who drives each racer slot in
+// `racePeers`), then one step. An end by the operation is reported in the step's race events.
+function applyFrame(world: LobbyWorld, slots: (string | null)[], racePeers: (string | null)[], frame: Frame): void {
   for (const { slot, peer } of frame.events) {
     if (peer === null) removeCar(world, slot);
     else addCar(world, slot);
     slots[slot] = peer;
   }
+  const { race } = frame;
+  if (race?.kind === 'start' && startLobbyRace(world, race.seed)) {
+    for (let slot = 0; slot < MAX_PLAYERS; slot++) racePeers[slot] = world.state.race!.racers[slot] ? slots[slot]! : null;
+  } else if (race?.kind === 'end') endLobbyRace(world);
   stepLobbyWorld(world, frame.codes);
+  if (race?.kind === 'end') world.raceEvents.ended = true;
+}
+
+export function hasRaceEvents(events: LobbyRaceEvents): boolean {
+  return events.countdown !== null || events.ended || events.gates.some((gate) => gate >= 0) || events.finished.some((ticks) => ticks >= 0);
+}
+
+function routeKnown(world: LobbyWorld, seed: number): boolean {
+  return world.route?.seed === seed || world.routes.has(seed);
+}
+
+// The parts of a race's step reports not reported before: the countdown going down, each gate of each slot once,
+// each finish once. Reports of an older race than the last one reported are dropped.
+export class RaceReports {
+  readonly events = lobbyRaceEvents();
+  private startTick = -1;
+  private countdown = Infinity;
+  private gates = new Int32Array(MAX_PLAYERS);
+  private finished = 0;
+
+  take(world: LobbyWorld): boolean {
+    const { race } = world.state;
+    const step = world.raceEvents;
+    const out = this.events;
+    clearRaceEvents(out);
+    if (!race || race.startTick < this.startTick) return false;
+    if (race.startTick > this.startTick) {
+      this.startTick = race.startTick;
+      this.countdown = Infinity;
+      this.gates.fill(0);
+      this.finished = 0;
+    }
+    let any = false;
+    if (step.countdown !== null && step.countdown < this.countdown) {
+      out.countdown = this.countdown = step.countdown;
+      any = true;
+    }
+    for (let slot = 0; slot < MAX_PLAYERS; slot++) {
+      const gate = step.gates[slot]!;
+      if (gate >= this.gates[slot]!) {
+        out.gates[slot] = gate;
+        this.gates[slot] = gate + 1;
+        any = true;
+      }
+      if (step.finished[slot]! >= 0 && !(this.finished & (1 << slot))) {
+        out.finished[slot] = step.finished[slot]!;
+        this.finished |= 1 << slot;
+        any = true;
+      }
+    }
+    return any;
+  }
+}
+
+function routeSeed(random: () => number): number {
+  let value = 0;
+  try {
+    value = random();
+  } catch {
+    // a seed of 0
+  }
+  return Number.isFinite(value) && value >= 0 && value < 1 ? Math.floor(value * (MAX_ROUTE_SEED + 1)) : 0;
 }
 
 function ownCode(deps: LobbyNetDeps): number {
@@ -468,6 +610,7 @@ export interface HostStats {
   lateInputs: number; // input packets all of whose ticks were already built
   droppedPackets: number; // from a peer with no slot, or past MAX_INPUT_AHEAD
   badPackets: number;
+  caught: number; // of them, ones that threw on the way (never expected)
   refusedPackets: number; // another protocol version
   snapshotsSent: number;
   resyncsServed: number;
@@ -495,6 +638,7 @@ interface HostLink {
 export class LobbyHost {
   readonly world: LobbyWorld;
   readonly slots: (string | null)[] = Array.from({ length: MAX_PLAYERS }, () => null);
+  readonly racePeers: (string | null)[] = Array.from({ length: MAX_PLAYERS }, () => null); // of the last race started
   readonly stats: HostStats = {
     framesBuilt: 0,
     substituted: 0,
@@ -502,6 +646,7 @@ export class LobbyHost {
     lateInputs: 0,
     droppedPackets: 0,
     badPackets: 0,
+    caught: 0,
     refusedPackets: 0,
     snapshotsSent: 0,
     resyncsServed: 0,
@@ -516,6 +661,8 @@ export class LobbyHost {
   private readonly digest: number;
   private links = new Map<string, HostLink>();
   private pending: (RosterEvent & { tick: number })[] = [];
+  private pendingRace: { tick: number; race: RaceOp } | null = null;
+  private readonly reports = new RaceReports();
   private history: (Uint8Array | null)[] = Array.from({ length: FRAME_HISTORY }, () => null);
   private lastCodes = lobbyInputs();
   private startAt: number;
@@ -566,6 +713,31 @@ export class LobbyHost {
     return this.slots.indexOf(peer);
   }
 
+  // Schedules a race on a random route RACE_LEAD ticks ahead; false with no car, a race operation already scheduled,
+  // a start within MIN_RACE_START_GAP of the last one, or no route on the seeds tried.
+  startRace(): boolean {
+    const { state } = this.world;
+    const at = state.tick + RACE_LEAD;
+    if (this.closed || this.pendingRace || !state.cars.some(Boolean)) return false;
+    if (state.race && at - state.race.startTick < MIN_RACE_START_GAP) return false;
+    for (let i = 0; i < RACE_SEED_TRIES; i++) {
+      const seed = routeSeed(this.deps.random);
+      if (!lobbyRoute(this.world, seed)) continue;
+      this.pendingRace = { tick: at, race: { kind: 'start', seed } };
+      return true;
+    }
+    return false;
+  }
+
+  // Schedules the end of the race counting down or running RACE_LEAD ticks ahead; false with none, or a race
+  // operation already scheduled.
+  endRace(): boolean {
+    const { race } = this.world.state;
+    if (this.closed || this.pendingRace || !race || race.phase === 'ended') return false;
+    this.pendingRace = { tick: this.world.state.tick + RACE_LEAD, race: { kind: 'end' } };
+    return true;
+  }
+
   // The tick a guest's car joins at, or null when it has none (yet).
   joinTickOf(peer: string): number | null {
     return this.links.get(peer)?.joinTick ?? null;
@@ -578,6 +750,7 @@ export class LobbyHost {
       else this.control(peer, bytes);
     } catch {
       this.stats.badPackets++;
+      this.stats.caught++;
     }
   }
 
@@ -662,7 +835,7 @@ export class LobbyHost {
 
   private sendSnapshot(link: HostLink): void {
     link.lastSnapshot = this.world.state.tick;
-    const bytes = encodeSnapshot({ digest: this.digest, slots: this.slots, state: this.world.state });
+    const bytes = encodeSnapshot({ digest: this.digest, slots: this.slots, racePeers: this.racePeers, state: this.world.state });
     if (this.deps.transport.sendControl(link.peer, bytes)) this.stats.snapshotsSent++;
   }
 
@@ -767,13 +940,21 @@ export class LobbyHost {
       }
       codes[slot] = this.lastCodes[slot] = code;
     }
-    const frame: Frame = { tick, events, mask, codes, hash };
+    let race: RaceOp | null = null;
+    if (this.pendingRace && this.pendingRace.tick <= tick) {
+      race = this.pendingRace.race;
+      this.pendingRace = null;
+    }
+    const frame: Frame = { tick, events, race, mask, codes, hash };
+    // A start whose cars all left, or an end of a race that ended by itself meanwhile, is dropped.
+    if (race && !frameFits(world, this.slots, frame)) frame.race = null;
     this.history[tick % FRAME_HISTORY] = encodeFrame(frame);
-    applyFrame(world, this.slots, frame);
+    applyFrame(world, this.slots, this.racePeers, frame);
     this.built++;
     this.stats.framesBuilt++;
     this.lastStepAt = this.startAt + (this.built - 1) * TICK_MS;
     this.deps.stepped?.(world);
+    if (this.reports.take(world)) this.deps.raceShown?.(this.reports.events, world, this.slots.indexOf(this.deps.self));
     return true;
   }
 
@@ -823,6 +1004,7 @@ export interface GuestStats {
   doubled: number; // local ticks that applied two or more frames
   skipped: number; // local ticks that applied none to grow the buffer
   badPackets: number;
+  caught: number; // of them, ones that threw on the way (never expected)
   refusedPackets: number;
   stalePackets: number; // frames packets with nothing new
   ownInputs: number; // frames with the player's own slot applied
@@ -832,6 +1014,8 @@ export interface GuestStats {
   packetsSent: number;
   bytesSent: number;
   lead: number;
+  routeGenerations: number; // routes generated for seeds from the host
+  routesRefused: number; // starts and snapshots held for the route budget (each once)
   rewinds: number; // predictions restarted from the confirmed state because a frame or a snapshot differed
   rewindReasons: Record<Exclude<Divergence, 'behind'>, number>;
   rebases: number; // restarted because the confirmed state had caught up with the prediction
@@ -846,7 +1030,7 @@ export interface GuestStats {
   shownLatencyMax: number;
 }
 
-type Divergence = 'input' | 'roster' | 'snapshot' | 'behind';
+type Divergence = 'input' | 'roster' | 'race' | 'snapshot' | 'behind';
 
 interface Received {
   tick: number;
@@ -867,6 +1051,7 @@ interface Prediction {
 export class LobbyGuest {
   readonly world: LobbyWorld;
   readonly slots: (string | null)[] = Array.from({ length: MAX_PLAYERS }, () => null);
+  readonly racePeers: (string | null)[] = Array.from({ length: MAX_PLAYERS }, () => null); // of the confirmed race
   readonly stats: GuestStats = {
     framesApplied: 0,
     snapshotsApplied: 0,
@@ -877,6 +1062,7 @@ export class LobbyGuest {
     doubled: 0,
     skipped: 0,
     badPackets: 0,
+    caught: 0,
     refusedPackets: 0,
     stalePackets: 0,
     ownInputs: 0,
@@ -886,8 +1072,10 @@ export class LobbyGuest {
     packetsSent: 0,
     bytesSent: 0,
     lead: START_LEAD,
+    routeGenerations: 0,
+    routesRefused: 0,
     rewinds: 0,
-    rewindReasons: { input: 0, roster: 0, snapshot: 0 },
+    rewindReasons: { input: 0, roster: 0, race: 0, snapshot: 0 },
     rebases: 0,
     replayedTicks: 0,
     swaps: 0,
@@ -943,12 +1131,17 @@ export class LobbyGuest {
   private shownChanged = false; // swapped or rebased in this call
   private predictInputs = lobbyInputs();
   private replayTokens = REPLAY_BURST;
+  private routeTokens = ROUTE_BURST;
+  private routeTokensAt: number; // the clock when routeTokens was last brought up to date
+  private heldFor: number | null = null; // the tick of a start, or the snapshot's, held for the route budget
+  private heldSnapshot: Snapshot | null = null;
+  private readonly reports = new RaceReports();
 
   constructor(deps: GuestDeps) {
     this.deps = deps;
     this.world = deps.world;
     this.digest = settingsDigest(deps.world);
-    this.startAt = this.lastStepAt = deps.now();
+    this.startAt = this.lastStepAt = this.routeTokensAt = deps.now();
   }
 
   // What the screen shows: the prediction, or the confirmed state before there is one.
@@ -1021,6 +1214,7 @@ export class LobbyGuest {
     for (let i = 0; i < due; i++) {
       const at = this.startAt + this.localTicks * TICK_MS;
       this.localTicks++;
+      if (i === 0 && this.heldSnapshot) this.takeSnapshot(this.heldSnapshot);
       steps += this.playout(at);
       this.hello();
       gave = this.sample() || gave;
@@ -1043,6 +1237,7 @@ export class LobbyGuest {
       else this.snapshot(bytes);
     } catch {
       this.stats.badPackets++;
+      this.stats.caught++;
     }
   }
 
@@ -1094,18 +1289,31 @@ export class LobbyGuest {
     const decoded = decodeSnapshot(bytes);
     if (!decoded.ok) return this.refuse(decoded.fault);
     this.mismatch = false;
-    const { digest, slots, state } = decoded.value;
-    if (digest !== this.digest) {
+    if (decoded.value.digest !== this.digest) {
       this.otherCity = true;
       return;
     }
     this.otherCity = false;
+    this.takeSnapshot(decoded.value);
+  }
+
+  // A snapshot of this city, now or (held for the route budget) on a later call.
+  private takeSnapshot(snapshot: Snapshot): void {
+    const { slots, racePeers, state } = snapshot;
+    this.heldSnapshot = null;
     if (!this.wantSnapshot && this.synced) return;
     if (this.everSynced && state.tick < this.world.state.tick) return;
+    // Only now its race's route: a snapshot not wanted costs no generation, and one past the budget waits.
+    if (state.race && !this.affordRoute(state.race.seed, state.tick)) {
+      this.heldSnapshot = snapshot;
+      return;
+    }
+    if (lobbyStateFits(this.world, state) !== null) return void this.stats.badPackets++;
     restoreLobbyState(this.world, state);
     for (let slot = 0; slot < MAX_PLAYERS; slot++) {
       if (this.slots[slot] !== slots[slot]) this.deps.rosterChanged?.(slot);
       this.slots[slot] = slots[slot]!;
+      this.racePeers[slot] = racePeers[slot]!;
     }
     this.synced = this.everSynced = true;
     this.wantSnapshot = false;
@@ -1169,14 +1377,18 @@ export class LobbyGuest {
       this.lose('hash');
       return false;
     }
-    if (!frameFits(world, this.slots, frame)) {
+    // A start that fits but whose route can't be generated yet waits (no frame applied, like a late one), no resync.
+    let waiting = false;
+    const fits = frameFits(world, this.slots, frame, (seed) => this.affordRoute(seed, tick) || ((waiting = true), false));
+    if (waiting) return false;
+    if (!fits) {
       this.lose('frame');
       return false;
     }
     slot.tick = -1;
     slot.frame = null;
     const own = this.slots.indexOf(this.deps.self);
-    applyFrame(world, this.slots, frame);
+    applyFrame(world, this.slots, this.racePeers, frame);
     const mine = this.slots.indexOf(this.deps.self);
     if (mine >= 0 && own === mine) {
       this.stats.ownInputs++;
@@ -1192,6 +1404,24 @@ export class LobbyGuest {
     this.stats.framesApplied++;
     this.lastStepAt = at;
     this.deps.stepped?.(world);
+    if (this.reports.take(world)) this.deps.raceShown?.(this.reports.events, world, mine);
+    return true;
+  }
+
+  // Whether a route for a seed from the host may be generated now, using a token (none when the seed is known).
+  // Tokens come back by the clock, so ticks a stall or a hidden tab dropped refill them too.
+  private affordRoute(seed: number, tick: number): boolean {
+    if (routeKnown(this.world, seed)) return true;
+    const now = this.deps.now();
+    this.routeTokens = Math.min(ROUTE_BURST, this.routeTokens + Math.max(0, now - this.routeTokensAt) / ROUTE_REFILL_MS);
+    this.routeTokensAt = now;
+    if (this.routeTokens < 1) {
+      if (this.heldFor !== tick) this.stats.routesRefused++;
+      this.heldFor = tick;
+      return false;
+    }
+    this.routeTokens--;
+    this.stats.routeGenerations++;
     return true;
   }
 
@@ -1222,6 +1452,7 @@ export class LobbyGuest {
 
   private matches(path: Prediction, frame: Frame): true | Divergence {
     if (path.world.state.tick <= frame.tick) return 'behind';
+    if (frame.race) return 'race';
     if (frame.events.length > 0 || frame.mask !== path.mask) return 'roster';
     for (let slot = 0; slot < MAX_PLAYERS; slot++) {
       if (!(frame.mask & (1 << slot))) continue;
@@ -1282,7 +1513,8 @@ export class LobbyGuest {
       this.stats.rewinds++;
       this.stats.rewindReasons[reason]++;
     }
-    const world = this.pending?.world ?? this.spare ?? { ...createLobbyWorld(this.world.settings, false, this.world.city), carSettings: this.world.carSettings };
+    // One route cache for the three worlds.
+    const world = this.pending?.world ?? this.spare ?? { ...createLobbyWorld(this.world.settings, false, this.world.city), carSettings: this.world.carSettings, routes: this.world.routes };
     if (world === this.spare) this.spare = null;
     this.pending = this.fromConfirmed(world);
   }
@@ -1310,7 +1542,8 @@ export class LobbyGuest {
     this.spare = old.world;
     // The two at the same tick: the old one's state against the new one's, or before its step this tick.
     const ahead = next.world.state.tick - old.world.state.tick;
-    if ((ahead !== 0 && ahead !== 1) || !this.deps.corrected) return;
+    // A race started between the two: the cars were put on the grid, not moved.
+    if ((ahead !== 0 && ahead !== 1) || !this.deps.corrected || old.world.state.race?.startTick !== next.world.state.race?.startTick) return;
     for (let slot = 0; slot < MAX_PLAYERS; slot++) {
       const was = old.world.state.cars[slot];
       const is = ahead === 0 ? next.world.state.cars[slot] : next.world.previousCars[slot];
@@ -1346,12 +1579,15 @@ export class LobbyGuest {
       }
       this.lastShown = path.world;
       this.deps.shown?.(path.world, path.own, fresh);
+      if (this.reports.take(path.world)) this.deps.raceShown?.(this.reports.events, path.world, path.own);
     }
     return steps;
   }
 
   private request(reason: ResyncReason): void {
     this.wantSnapshot = true;
+    // One is here, waiting for its route: asking again would only use up the host's resync limit.
+    if (this.heldSnapshot) return;
     if (this.localTicks - this.lastRequest < RESYNC_REQUEST_GAP) return;
     this.lastRequest = this.localTicks;
     this.stats.resyncRequests++;

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createRandom } from '../math/random.ts';
 import { MAX_CONTROL_BYTES, MAX_INPUTS_BYTES } from '../app/peerMesh.ts';
 import { NO_INPUT } from './carInput.ts';
+import { createDriver, driverInput, type DriverState } from './driver.ts';
 import { inputCode, isInputCode } from './inputLog.ts';
 import {
   decodeFramesPacket,
@@ -19,11 +20,16 @@ import {
   frameBytes,
   frameFits,
   HASH_EVERY,
+  hasRaceEvents,
   LINK_GRACE_TICKS,
   LOBBY_NET_VERSION,
   LobbyGuest,
   LobbyHost,
   MAX_CONTROL_MESSAGE_BYTES,
+  MIN_RACE_START_GAP,
+  RACE_LEAD,
+  ROUTE_BURST,
+  ROUTE_REFILL_MS,
   MAX_PREDICTED_STEPS_PER_PUMP,
   MAX_PREDICTION_TICKS,
   REPLAY_STEPS_PER_TICK,
@@ -31,17 +37,22 @@ import {
   MAX_SNAPSHOT_BYTES,
   PLAYOUT_FRAMES,
   RESYNC_LIMIT,
+  RESYNC_WINDOW,
   settingsDigest,
   TICK_MS,
   type Frame,
   type NetMember,
 } from './lobbyNet.ts';
 import { defaultLobbySettings, MAX_PLAYERS, type LobbySettings } from './lobbySettings.ts';
-import { addCar, createLobbyWorld, emptyLobbyState, hashLobbyState, lobbyInputs, startLobbyRace, type LobbyWorld } from './lobbyWorld.ts';
+import type { LobbyRaceEvents } from './lobbyRace.ts';
+import { addCar, createLobbyWorld, emptyLobbyState, hashLobbyState, lobbyInputs, startLobbyRace, type LobbyState, type LobbyWorld } from './lobbyWorld.ts';
+import { LOBBY_RACE_GRACE, NO_TICK, racerTicks, type LobbyRace } from './lobbyRace.ts';
+import { COUNTDOWN_TICKS, type RacePhase } from './race.ts';
 import { LobbyLink, type LinkMesh } from '../app/lobbyLink.ts';
 import type { CityData } from './world.ts';
 
 const NO_INPUT_CODE = inputCode(NO_INPUT);
+const FRAMES_HEADER_BYTES = 8;
 const SETTINGS = defaultLobbySettings(1);
 const cities = new Map<string, CityData>();
 function lobbyWorld(settings: LobbySettings = SETTINGS): LobbyWorld {
@@ -140,6 +151,27 @@ interface Client {
   link: LobbyLink | null; // a guest run through LobbyLink (addLinkedGuest)
   listeners: Record<'inputs' | 'control', ((peer: string, bytes: Uint8Array) => void)[]>;
   thrown: (Hit & { late: number })[]; // a linked guest's thrown impacts; `late`: its shown tick minus the impact's
+  drive: { driver: DriverState; carry: number; race: number } | null; // the test driver races its car
+  confirmedReports: Map<number, string>; // per confirmed step that reported on the race: the report
+  steppedTicks: Set<number>; // confirmed steps
+  shownReports: ShownReport[];
+  raceConfirmed: { restored: boolean; tick: number; race: LobbyRace | null }[]; // a linked guest's raceConfirmed calls
+}
+interface ShownReport {
+  tick: number; // of the shown step that reported it
+  race: number; // the race's start tick
+  kind: 'countdown' | 'gate' | 'finished';
+  slot: number;
+  value: number;
+}
+function describeReport(world: LobbyWorld): string | null {
+  const { countdown, gates, finished, ended } = world.raceEvents;
+  const parts: string[] = [];
+  if (countdown !== null) parts.push(`countdown ${countdown}`);
+  gates.forEach((gate, slot) => gate >= 0 && parts.push(`gate ${slot}:${gate}`));
+  finished.forEach((ticks, slot) => ticks >= 0 && parts.push(`finished ${slot}:${ticks}`));
+  if (ended) parts.push('ended');
+  return parts.length > 0 ? `${world.state.race!.startTick}: ${parts.join(', ')}` : null;
 }
 
 // A guest's predicted states as shown at the end of each call, and the effects it made.
@@ -185,9 +217,11 @@ class Sim {
   readonly traffic = { frames: { packets: 0, bytes: 0, largest: 0 }, inputs: { packets: 0, bytes: 0, largest: 0 }, control: { packets: 0, bytes: 0, largest: 0 } };
   host!: Client;
   inputChange = { min: 100, max: 1000 }; // ms a random key combination is held
+  readonly settings: LobbySettings;
 
-  constructor(seed: number) {
+  constructor(seed: number, settings: LobbySettings = SETTINGS) {
     this.random = createRandom(seed);
+    this.settings = settings;
   }
 
   at(time: number, run: () => void) {
@@ -212,7 +246,7 @@ class Sim {
     return {
       peer: peer(index),
       net: null as unknown as LobbyHost,
-      world: lobbyWorld(),
+      world: lobbyWorld(this.settings),
       rate,
       offset: 1_000_000 * random(),
       frameMs: TICK_MS * (0.98 + 0.04 * random()),
@@ -237,6 +271,11 @@ class Sim {
       link: null,
       listeners: { inputs: [], control: [] },
       thrown: [],
+      drive: null,
+      confirmedReports: new Map(),
+      steppedTicks: new Set(),
+      shownReports: [],
+      raceConfirmed: [],
     };
   }
 
@@ -245,6 +284,7 @@ class Sim {
   }
 
   private input(client: Client) {
+    if (client.drive) return this.driven(client);
     if (client.script) return client.script(this.time);
     if (client.held !== null) return client.held;
     if (this.time >= client.nextChange) {
@@ -254,8 +294,45 @@ class Sim {
     return client.code;
   }
 
+  // The test driver on what the client shows: its own racer's keys, none outside a race.
+  private driven(client: Client): number {
+    const net = client.net;
+    const world = net instanceof LobbyGuest ? net.shownWorld() : client.world;
+    const slot = net instanceof LobbyGuest ? net.shownSlot() : net.slotOf(client.peer);
+    const race = world.state.race;
+    const racer = race?.racers[slot];
+    const drive = client.drive!;
+    if (!race || !racer || racer.left || race.phase === 'ended' || !world.route) return NO_INPUT_CODE;
+    if (drive.race !== race.startTick) Object.assign(drive, { driver: createDriver(), carry: 0, race: race.startTick });
+    const phase: RacePhase = race.phase === 'countdown' ? 'countdown' : racer.finishTick === NO_TICK ? 'running' : 'finished';
+    const car = world.state.cars[slot]!;
+    const input = driverInput({ car, race: { route: world.route, phase, startTick: race.startTick, nextGate: racer.nextGate, finishTick: racer.finishTick } }, drive.driver);
+    drive.carry += input.steer;
+    const steer = drive.carry >= 0.5 ? 1 : drive.carry <= -0.5 ? -1 : 0;
+    drive.carry -= steer;
+    return inputCode({ ...input, steer });
+  }
+
+  drive(client: Client) {
+    client.drive = { driver: createDriver(), carry: 0, race: -1 };
+  }
+
+  private raceShown(client: Client, events: LobbyRaceEvents, world: LobbyWorld) {
+    const race = world.state.race!.startTick;
+    const tick = world.state.tick;
+    if (events.ended) client.errors.push(`shown report with an end at ${tick}`);
+    if (events.countdown !== null) client.shownReports.push({ tick, race, kind: 'countdown', slot: -1, value: events.countdown });
+    events.gates.forEach((gate, slot) => gate >= 0 && client.shownReports.push({ tick, race, kind: 'gate', slot, value: gate }));
+    events.finished.forEach((ticks, slot) => ticks >= 0 && client.shownReports.push({ tick, race, kind: 'finished', slot, value: ticks }));
+  }
+
   private record(client: Client, restored: boolean) {
     const { tick } = client.world.state;
+    if (!restored) {
+      client.steppedTicks.add(tick - 1);
+      const report = describeReport(client.world);
+      if (report) client.confirmedReports.set(tick - 1, report);
+    }
     if (restored) {
       if (client.last >= 0 && tick < client.last) client.errors.push(`restored back to ${tick} from ${client.last}`);
       if (client.last >= 0) client.resyncs++;
@@ -312,6 +389,8 @@ class Sim {
       input: () => this.input(client),
       stepped: () => this.record(client, false),
       members: () => this.members(),
+      random: createRandom(4242),
+      raceShown: (events, world) => this.raceShown(client, events, world),
     });
     client.last = client.world.state.tick;
     client.hashes.set(client.last, hashLobbyState(client.world.state));
@@ -335,6 +414,7 @@ class Sim {
       stepped: () => this.record(client, false),
       restored: () => this.record(client, true),
       shown: (world, _own, fresh) => this.shown(client, world, fresh),
+      raceShown: (events, world) => this.raceShown(client, events, world),
       corrected: () => client.watch && client.watch.corrections++,
       rosterChanged: () => client.watch && client.watch.rosterChanges++,
     });
@@ -455,6 +535,7 @@ class Sim {
       members: () => [],
       now: () => this.now(client),
       input: () => this.input(client),
+      random: () => 0,
       stepped: () => {},
       restored: () => {},
       impacts: (world) => {
@@ -463,6 +544,7 @@ class Sim {
         const shown = client.link!.world().state.tick;
         world.impacts.forEach((hit, slot) => hit && client.thrown.push({ slot, tick: world.state.tick - 1, speed: hit.speed, late: shown - world.state.tick }));
       },
+      raceConfirmed: (world) => client.raceConfirmed.push({ restored: !hasRaceEvents(world.raceEvents), tick: world.state.tick, race: structuredClone(world.state.race) }),
       every: () => () => {},
     });
     client.net = client.link.net;
@@ -543,7 +625,7 @@ describe('lobby net: messages', () => {
       mask |= 1 << slot;
       codes[slot] = VALID_CODES[(slot * 5 + tick) % VALID_CODES.length]!;
     }
-    return { tick, events, mask, codes, hash };
+    return { tick, events, race: null, mask, codes, hash };
   };
 
   it('stay inside the mesh limits', () => {
@@ -553,7 +635,13 @@ describe('lobby net: messages', () => {
   });
 
   it('round-trip: frames, inputs, resync requests and snapshots', () => {
-    const frames = [frame(100), frame(101, [{ slot: 3, peer: null }, { slot: 3, peer: peer(9) }]), frame(102, [], 0xdeadbeef)];
+    const frames = [
+      frame(100),
+      frame(101, [{ slot: 3, peer: null }, { slot: 3, peer: peer(9) }]),
+      frame(102, [], 0xdeadbeef),
+      { ...frame(103, [{ slot: 2, peer: null }], 7), race: { kind: 'start', seed: 0xfffffffe } } satisfies Frame,
+      { ...frame(104), race: { kind: 'end' } } satisfies Frame,
+    ];
     const bytes = encodeFramesPacket(100, frames.map(encodeFrame), -3);
     const decoded = decodeFramesPacket(bytes);
     expect(decoded.ok && decoded.value).toEqual({ margin: -3, frames });
@@ -570,8 +658,14 @@ describe('lobby net: messages', () => {
     addCar(world, 5);
     world.state.tick = 777;
     const slots = [peer(0), null, null, null, null, peer(5), null, null];
-    const snapshot = decodeSnapshot(encodeSnapshot({ digest: 42, slots, state: world.state }));
-    expect(snapshot.ok && snapshot.value).toEqual({ digest: 42, slots, state: world.state });
+    const snapshot = decodeSnapshot(encodeSnapshot({ digest: 42, slots, racePeers: Array.from({ length: MAX_PLAYERS }, () => null), state: world.state }));
+    expect(snapshot.ok && snapshot.value).toEqual({ digest: 42, slots, racePeers: Array.from({ length: MAX_PLAYERS }, () => null), state: world.state });
+    // With a race: who drove each racer slot, the racer in slot 0 since gone and the slot taken by another player.
+    expect(startLobbyRace(world, 5)).toBe(true);
+    world.state.race!.racers[0]!.left = true;
+    const racePeers = [peer(7), null, null, null, null, peer(5), null, null];
+    const raced = decodeSnapshot(encodeSnapshot({ digest: 42, slots, racePeers, state: world.state }), world);
+    expect(raced.ok && raced.value).toEqual({ digest: 42, slots, racePeers, state: world.state });
   });
 
   it('report their sizes at eight players', () => {
@@ -579,14 +673,17 @@ describe('lobby net: messages', () => {
     const hashed = frame(30, [], 1);
     expect(frameBytes(steady)).toBe(10);
     expect(frameBytes(hashed)).toBe(14);
+    expect(frameBytes({ ...steady, race: { kind: 'start', seed: 1 } })).toBe(14);
+    expect(frameBytes({ ...steady, race: { kind: 'end' } })).toBe(10);
     const packet = encodeFramesPacket(23, Array.from({ length: FRAME_REDUNDANCY }, (_, i) => encodeFrame(i === 7 ? hashed : steady)), 2);
     expect(packet.length).toBe(8 + 8 * 10 + 4);
     expect(encodeInputPacket(10, new Uint8Array(8)).length).toBe(15);
     const full = lobbyWorld();
     for (let slot = 0; slot < MAX_PLAYERS; slot++) addCar(full, slot);
     expect(startLobbyRace(full, 1)).toBe(true); // the largest state has a race with eight racers
-    expect(encodeSnapshot({ digest: 0, slots: Array.from({ length: MAX_PLAYERS }, (_, i) => peer(i)), state: full.state }).length).toBe(MAX_SNAPSHOT_BYTES);
-    expect(MAX_SNAPSHOT_BYTES).toBe(532);
+    const all = Array.from({ length: MAX_PLAYERS }, (_, i) => peer(i));
+    expect(encodeSnapshot({ digest: 0, slots: all, racePeers: all, state: full.state }).length).toBe(MAX_SNAPSHOT_BYTES);
+    expect(MAX_SNAPSHOT_BYTES).toBe(597);
   });
 
   it('refuse another protocol version, by name', () => {
@@ -595,7 +692,7 @@ describe('lobby net: messages', () => {
       [encodeFramesPacket(1, [encodeFrame(frame(1))], 0), decodeFramesPacket],
       [encodeInputPacket(5, Uint8Array.of(0)), decodeInputPacket],
       [encodeResyncRequest('gap'), decodeResyncRequest],
-      [encodeSnapshot({ digest: 0, slots: Array.from({ length: MAX_PLAYERS }, () => null), state: world.state }), decodeSnapshot],
+      [encodeSnapshot({ digest: 0, slots: Array.from({ length: MAX_PLAYERS }, () => null), racePeers: Array.from({ length: MAX_PLAYERS }, () => null), state: world.state }), decodeSnapshot],
       [encodeHello(), decodeHello],
     ] as const;
     for (const [bytes, decode] of messages) {
@@ -609,15 +706,22 @@ describe('lobby net: messages', () => {
   it('never throw on any bytes, and refuse every malformed form', () => {
     const random = createRandom(77);
     const valid = [
-      encodeFramesPacket(1000, [frame(1000), frame(1001, [{ slot: 2, peer: null }, { slot: 2, peer: peer(3) }], 99)].map(encodeFrame), 5),
+      encodeFramesPacket(1000, [frame(1000), frame(1001, [{ slot: 2, peer: null }, { slot: 2, peer: peer(3) }], 99), { ...frame(1002), race: { kind: 'start', seed: 9 } } satisfies Frame].map(encodeFrame), 5),
       encodeInputPacket(70, Uint8Array.of(0, 1, 4, 5, 8, 9, 16, 17)),
       encodeResyncRequest('frame'),
       (() => {
         const world = lobbyWorld();
         addCar(world, 1);
-        return encodeSnapshot({ digest: 7, slots: [null, peer(1), null, null, null, null, null, null], state: world.state });
+        return encodeSnapshot({ digest: 7, slots: [null, peer(1), null, null, null, null, null, null], racePeers: Array.from({ length: MAX_PLAYERS }, () => null), state: world.state });
       })(),
       encodeHello(),
+      (() => {
+        const world = lobbyWorld();
+        addCar(world, 1);
+        addCar(world, 3);
+        startLobbyRace(world, 2);
+        return encodeSnapshot({ digest: 7, slots: [null, peer(1), null, peer(3), null, null, null, null], racePeers: [null, peer(1), null, peer(3), null, null, null, null], state: world.state });
+      })(),
     ];
     const decoders = [decodeFramesPacket, decodeInputPacket, decodeResyncRequest, decodeSnapshot, decodeHello];
     let accepted = 0;
@@ -642,6 +746,10 @@ describe('lobby net: messages', () => {
     }
     expect(accepted).toBeGreaterThan(0);
     // Truncations and trailing bytes of a valid message are refused.
+    // Both race flags at once.
+    const both = encodeFramesPacket(5, [encodeFrame({ ...frame(5), race: { kind: 'end' } })], 0);
+    both[FRAMES_HEADER_BYTES + 1]! |= 4;
+    expect(decodeFramesPacket(both).ok).toBe(false);
     for (const bytes of valid) {
       const decode = decoders[bytes[0]! - 1]!;
       expect(decode(bytes).ok).toBe(true);
@@ -654,7 +762,7 @@ describe('lobby net: messages', () => {
     const world = lobbyWorld();
     addCar(world, 0);
     const slots: (string | null)[] = [peer(0), null, null, null, null, null, null, null];
-    const at = (events: Frame['events'], mask: number): Frame => ({ tick: 0, events, mask, codes: lobbyInputs(), hash: null });
+    const at = (events: Frame['events'], mask: number): Frame => ({ tick: 0, events, mask, codes: lobbyInputs(), hash: null, race: null });
     expect(frameFits(world, slots, at([], 1))).toBe(true);
     expect(frameFits(world, slots, at([], 3))).toBe(false);
     expect(frameFits(world, slots, at([{ slot: 1, peer: peer(1) }], 3))).toBe(true);
@@ -801,7 +909,7 @@ describe('lobby net: a host and its guests', { timeout: 120_000 }, () => {
     const client = clients[0]!;
     const guest = guestNet(client);
     const host = sim.host.net as LobbyHost;
-    const old = encodeSnapshot({ digest: settingsDigest(host.world), slots: host.slots, state: host.world.state });
+    const old = encodeSnapshot({ digest: settingsDigest(host.world), slots: host.slots, racePeers: Array.from({ length: MAX_PLAYERS }, () => null), state: host.world.state });
     const oldTick = host.world.state.tick;
     sim.run(1_000);
     expect(guest.tick()!).toBeGreaterThan(oldTick);
@@ -921,7 +1029,7 @@ describe('lobby net: untrusted input', { timeout: 60_000 }, () => {
     }
     // A forged peer can't send at all; frames from a guest are refused.
     host.receive(peer(42), 'inputs', encodeInputPacket(tick + 3, Uint8Array.of(1, 1, 1)));
-    host.receive(a.peer, 'inputs', encodeFramesPacket(tick, [encodeFrame({ tick, events: [], mask: 1, codes: lobbyInputs(), hash: null })], 0));
+    host.receive(a.peer, 'inputs', encodeFramesPacket(tick, [encodeFrame({ tick, events: [], mask: 1, codes: lobbyInputs(), hash: null, race: null })], 0));
     host.receive(a.peer, 'inputs', encodeInputPacket(tick + 100_000, Uint8Array.of(1)));
     expect(host.world.state.tick).toBe(tick);
     sim.run(5_000);
@@ -941,8 +1049,8 @@ describe('lobby net: untrusted input', { timeout: 60_000 }, () => {
     }
     const next = guest.tick()!;
     // A frame that removes an empty slot, at the very next tick.
-    guest.receive(hostPeer, 'inputs', encodeFramesPacket(next, [encodeFrame({ tick: next, events: [{ slot: 6, peer: null }], mask: 0, codes: lobbyInputs(), hash: null })], 0));
-    guest.receive(hostPeer, 'inputs', encodeFramesPacket(0x7ffffff0, [encodeFrame({ tick: 0, events: [], mask: 3, codes: lobbyInputs(), hash: null })], 0));
+    guest.receive(hostPeer, 'inputs', encodeFramesPacket(next, [encodeFrame({ tick: next, events: [{ slot: 6, peer: null }], mask: 0, codes: lobbyInputs(), hash: null, race: null })], 0));
+    guest.receive(hostPeer, 'inputs', encodeFramesPacket(0x7ffffff0, [encodeFrame({ tick: 0, events: [], mask: 3, codes: lobbyInputs(), hash: null, race: null })], 0));
     const started = performance.now();
     sim.run(3_000);
     expect(performance.now() - started).toBeLessThan(5_000);
@@ -960,11 +1068,11 @@ describe('lobby net: untrusted input', { timeout: 60_000 }, () => {
   it('a well-formed frame from the host that does not fit the state is never stepped: the guest resyncs', () => {
     const forged: { name: string; frame: (tick: number, slots: readonly (string | null)[]) => Frame }[] = [
       // Codes for three slots where two are occupied.
-      { name: 'mask', frame: (tick) => ({ tick, events: [], mask: 0b111, codes: lobbyInputs(), hash: null }) },
+      { name: 'mask', frame: (tick) => ({ tick, events: [], mask: 0b111, codes: lobbyInputs(), hash: null, race: null }) },
       // A join into the guest's own, occupied slot.
-      { name: 'occupied', frame: (tick) => ({ tick, events: [{ slot: 1, peer: peer(9) }], mask: 0b11, codes: lobbyInputs(), hash: null }) },
+      { name: 'occupied', frame: (tick) => ({ tick, events: [{ slot: 1, peer: peer(9) }], mask: 0b11, codes: lobbyInputs(), hash: null, race: null }) },
       // A removal of an empty slot.
-      { name: 'empty', frame: (tick) => ({ tick, events: [{ slot: 5, peer: null }], mask: 0b11, codes: lobbyInputs(), hash: null }) },
+      { name: 'empty', frame: (tick) => ({ tick, events: [{ slot: 5, peer: null }], mask: 0b11, codes: lobbyInputs(), hash: null, race: null }) },
     ];
     for (const { name, frame } of forged) {
       const { sim, clients } = perfectLobby(1, { ...PERFECT, delay: 30 }, 3);
@@ -1022,10 +1130,10 @@ describe('lobby net: untrusted input', { timeout: 60_000 }, () => {
     const world = lobbyWorld();
     addCar(world, 0);
     world.state.cars[0]!.velocityX = 1e6;
-    const bytes = encodeSnapshot({ digest: 1, slots: [peer(0), null, null, null, null, null, null, null], state: world.state });
+    const bytes = encodeSnapshot({ digest: 1, slots: [peer(0), null, null, null, null, null, null, null], racePeers: Array.from({ length: MAX_PLAYERS }, () => null), state: world.state });
     expect(decodeSnapshot(bytes).ok).toBe(false);
     const empty = emptyLobbyState();
-    const mismatched = encodeSnapshot({ digest: 1, slots: [peer(0), null, null, null, null, null, null, null], state: empty });
+    const mismatched = encodeSnapshot({ digest: 1, slots: [peer(0), null, null, null, null, null, null, null], racePeers: Array.from({ length: MAX_PLAYERS }, () => null), state: empty });
     expect(decodeSnapshot(mismatched).ok).toBe(false);
   });
 });
@@ -1129,7 +1237,7 @@ function predictable(sim: Sim, shown: Shown): boolean {
   if (!last) return false;
   for (let tick = shown.confirmed; tick < shown.shown; tick++) {
     const frame = sim.frames.get(tick);
-    if (!frame || frame.events.length > 0 || frame.mask !== shown.confirmedMask) return false;
+    if (!frame || frame.events.length > 0 || frame.race || frame.mask !== shown.confirmedMask) return false;
     for (let slot = 0; slot < MAX_PLAYERS; slot++) {
       if (!(frame.mask & (1 << slot))) continue;
       const given = shown.given[tick - shown.confirmed]!;
@@ -1153,7 +1261,7 @@ function changeLatencies(sim: Sim, client: Client, from: number) {
     const sent = sim.frameSentAt.get(tick)!;
     if (!previous || sent < from) continue;
     const own = (sim.host.net as LobbyHost).slotOf(client.peer);
-    let changed = frame.events.length > 0 || frame.mask !== previous.mask;
+    let changed = frame.events.length > 0 || frame.race !== null || frame.mask !== previous.mask;
     for (let slot = 0; slot < MAX_PLAYERS && !changed; slot++) changed = slot !== own && (frame.mask & (1 << slot)) !== 0 && frame.codes[slot] !== previous.codes[slot];
     if (!changed) continue;
     while (first < records.length && records[first]!.shown <= tick) first++;
@@ -1168,12 +1276,14 @@ function changeLatencies(sim: Sim, client: Client, from: number) {
 // Every shown state against the host's at its tick, from `from` ms on.
 function predictionCheck(sim: Sim, client: Client, from = 0) {
   const watch = client.watch!;
-  const out = { shown: 0, right: 0, predictable: 0, replaying: 0, older: 0, wrongPredictable: [] as string[], wrongRuns: [] as number[], appeared: [] as string[] };
+  const out = { shown: 0, right: 0, predictable: 0, replaying: 0, older: 0, wrongPredictable: [] as string[], wrongRuns: [] as number[], appeared: [] as string[], appearedSettled: [] as string[] };
   let wrongSince: number | null = null;
   for (const record of watch.shown) {
     if (record.at < from) continue;
     if (record.shown < record.confirmed) out.older++;
     if (record.shownMask !== record.confirmedMask) out.appeared.push(`at ${record.at}: shown ${record.shownMask} confirmed ${record.confirmedMask}`);
+    // Its roster can only be an older confirmed one while a replay of the change is on its way.
+    if (record.shownMask !== record.confirmedMask && !record.replaying) out.appearedSettled.push(`at ${record.at}: shown ${record.shownMask} confirmed ${record.confirmedMask}`);
     const host = sim.host.hashes.get(record.shown);
     if (host === undefined) continue;
     out.shown++;
@@ -1475,5 +1585,412 @@ describe('lobby net: prediction under late inputs', { timeout: 300_000 }, () => 
       expect(net.stats.shownLatencyMax).toBeLessThanOrEqual(3);
     }
     console.log(rows.join('\n'));
+  });
+});
+
+// Counts the routes really generated into a world's cache (every generation is one entry set), while `on`.
+function countGenerations(world: LobbyWorld) {
+  const counter = { count: 0, on: true };
+  const set = world.routes.set.bind(world.routes);
+  world.routes.set = (seed, route) => {
+    if (counter.on) counter.count++;
+    return set(seed, route);
+  };
+  return counter;
+}
+
+const RACE_SETTINGS: LobbySettings = { ...defaultLobbySettings(3), size: 'small', routeLength: 'short' };
+const hostOf = (sim: Sim) => sim.host.net as LobbyHost;
+const raceOf = (client: Client) => client.world.state.race;
+
+function runUntil(sim: Sim, done: () => boolean, ms: number) {
+  const end = sim.time + ms;
+  while (!done() && sim.time < end) sim.run(100);
+  return done();
+}
+
+// A guest's confirmed race reports equal the host's on every tick it stepped, each once.
+function reportCheck(sim: Sim, client: Client): string[] {
+  const out: string[] = [];
+  for (const [tick, report] of client.confirmedReports) if (sim.host.confirmedReports.get(tick) !== report) out.push(`${tick}: ${report} vs ${sim.host.confirmedReports.get(tick)}`);
+  for (const [tick, report] of sim.host.confirmedReports) if (client.steppedTicks.has(tick) && !client.confirmedReports.has(tick)) out.push(`${tick}: missing ${report}`);
+  return out;
+}
+
+// What one client's shown steps reported for one race: the countdown numbers in order, each slot's gates.
+function shownReports(client: Client, race: number) {
+  const reports = client.shownReports.filter((report) => report.race === race);
+  const gates = (slot: number) => reports.filter((report) => report.kind === 'gate' && report.slot === slot).map((report) => report.value);
+  const finished = (slot: number) => reports.filter((report) => report.kind === 'finished' && report.slot === slot).map((report) => report.value);
+  const countdown = reports.filter((report) => report.kind === 'countdown');
+  return { countdown: countdown.map((report) => report.value), countdownTicks: countdown.map((report) => report.tick), gates, finished };
+}
+
+// The race ops in the frames a guest applied.
+const raceOps = (sim: Sim, client: Client) => [...sim.frames.values()].filter((frame) => frame.race && client.steppedTicks.has(frame.tick)).length;
+
+describe('lobby net: races', { timeout: 120_000 }, () => {
+  it('a race over a rough network: every state equal through starts, the countdown, gates, finishes, joins, a leaver and ends', () => {
+    const sim = new Sim(91, RACE_SETTINGS);
+    sim.addHost();
+    const links: LinkConfig[] = [
+      PERFECT,
+      { delay: 80, jitter: 10, loss: 0.05, reorder: 0.03, duplicate: 0.02 },
+      { delay: 150, jitter: 17, loss: 0.1, reorder: 0.05, duplicate: 0.02 },
+    ];
+    const guests = links.map((link, i) => sim.addGuest(i + 1, link, 1 + (i - 1) * 0.001));
+    for (const client of [sim.host, ...guests]) sim.drive(client);
+    for (const guest of guests) sim.watch(guest);
+    const host = hostOf(sim);
+    sim.run(2_000);
+    expect(host.endRace()).toBe(false); // nothing to end
+    expect(host.startRace()).toBe(true);
+    expect(host.startRace()).toBe(false); // one already scheduled
+    sim.run(500);
+    expect(host.startRace()).toBe(false); // within MIN_RACE_START_GAP of it
+    const first = raceOf(sim.host)!;
+    expect(first.racers.map(Boolean)).toEqual([true, true, true, true, false, false, false, false]);
+    // After go the player's own input is in its shown car on the tick it was sampled.
+    sim.run(3_500);
+    expect(raceOf(sim.host)!.phase).toBe('running');
+    const atGo = guests.map((guest) => ({ ...guestNet(guest).stats }));
+    sim.run(6_500);
+    for (const [i, guest] of guests.entries()) {
+      const stats = guestNet(guest).stats;
+      expect(stats.shownInputs - atGo[i]!.shownInputs).toBeGreaterThan(6 * 55);
+      expect((stats.shownLatencySum - atGo[i]!.shownLatencySum) / (stats.shownInputs - atGo[i]!.shownInputs)).toBeLessThan(0.01);
+    }
+    // Through the race a guest stalls and another's tab is hidden for a while.
+    sim.stall(guests[0]!, 500);
+    guests[1]!.hidden = true;
+    sim.run(3_000);
+    guests[1]!.hidden = false;
+    expect(runUntil(sim, () => raceOf(sim.host)!.phase === 'ended', 90_000)).toBe(true);
+    sim.run(1_000);
+    // Ended because every racer finished.
+    const ended = raceOf(sim.host)!;
+    expect(ended.endTick).toBe(Math.max(...ended.racers.map((racer) => racer?.finishTick ?? 0)));
+    const results = [0, 1, 2, 3].map((slot) => racerTicks(ended, slot));
+    expect(results.every((ticks) => ticks !== null)).toBe(true);
+    // A guest joining after the end starts from a snapshot with the race and who raced, and is no racer.
+    const after = sim.addGuest(4, { ...PERFECT, delay: 40, jitter: 5 });
+    sim.watch(after);
+    sim.run(1_500);
+    for (const client of [...guests, after]) {
+      expect(raceOf(client), client.peer).toEqual(ended);
+      expect(guestNet(client).racePeers).toEqual(host.racePeers);
+    }
+    expect(host.racePeers).toEqual([...[0, 1, 2, 3].map(peer), null, null, null, null]);
+    expect(host.slotOf(after.peer)).toBe(4);
+    expect(ended.racers[4]).toBe(null);
+
+    // A second race: a guest joins in its countdown, a racer leaves, a guest takes its slot mid-race.
+    expect(host.startRace()).toBe(true);
+    sim.run(RACE_LEAD * TICK_MS + 1_000);
+    const second = raceOf(sim.host)!;
+    expect(second.startTick).toBeGreaterThan(ended.endTick);
+    expect(second.phase).toBe('countdown');
+    const inCountdown = sim.addGuest(5, { ...PERFECT, delay: 60, jitter: 6 });
+    sim.watch(inCountdown);
+    sim.run(5_000);
+    sim.leave(guests[1]!);
+    sim.run(3_000);
+    const midRace = sim.addGuest(6, { ...PERFECT, delay: 30, jitter: 4 });
+    sim.watch(midRace);
+    sim.run(3_000);
+    expect(host.slotOf(inCountdown.peer)).toBe(5);
+    expect(host.slotOf(midRace.peer)).toBe(2); // the leaver's slot, which is still its racer's
+    const running = raceOf(sim.host)!;
+    expect(running.phase).toBe('running');
+    expect(running.racers[2]!.left).toBe(true);
+    expect(running.racers[5]).toBe(null);
+    expect(host.racePeers[2]).toBe(guests[1]!.peer);
+    for (const client of [guests[0]!, guests[2]!, after, inCountdown, midRace]) {
+      expect(guestNet(client).racePeers, client.peer).toEqual(host.racePeers);
+      expect(guestNet(client).status()).toBe('running');
+    }
+    // A start while it runs replaces it; the host then ends that one.
+    expect(host.startRace()).toBe(true);
+    sim.run(4_000);
+    const third = raceOf(sim.host)!;
+    expect(third.startTick).toBeGreaterThan(second.startTick);
+    expect(third.racers.map(Boolean)).toEqual([true, true, true, true, true, true, false, false]);
+    expect(host.racePeers[2]).toBe(midRace.peer);
+    expect(host.endRace()).toBe(true);
+    sim.run(1_000);
+    expect(raceOf(sim.host)!.phase).toBe('ended');
+    expect(raceOf(sim.host)!.endTick).toBe(third.startTick + Math.round(4_000 / TICK_MS));
+    sim.run(1_000);
+
+    expect(sim.mismatches()).toEqual([]);
+    const present = [guests[0]!, guests[2]!, after, inCountdown, midRace];
+    for (const client of present) {
+      const net = guestNet(client);
+      expect(raceOf(client), client.peer).toEqual(raceOf(sim.host));
+      expect(net.racePeers).toEqual(host.racePeers);
+      expect(reportCheck(sim, client), client.peer).toEqual([]);
+      const check = predictionCheck(sim, client, 3_000);
+      expect(check.wrongPredictable, client.peer).toEqual([]);
+      expect(check.appearedSettled, client.peer).toEqual([]);
+      expect(client.watch!.twice).toBe(0);
+      expect(client.watch!.stalePose).toBe(0);
+      // A race operation is one rewind at most.
+      expect(net.stats.rewindReasons.race).toBeLessThanOrEqual(raceOps(sim, client));
+      expect(net.stats.routeGenerations).toBeLessThanOrEqual(3);
+      expect(net.stats.routesRefused).toBe(0);
+    }
+    // Shown reports: each countdown number once and in order, each own gate once and in order, each finish once.
+    const hostFirst = shownReports(sim.host, first.startTick);
+    expect(hostFirst.countdown).toEqual([3, 2, 1, 0]);
+    for (const [i, client] of [guests[0]!, guests[2]!].entries()) {
+      const slot = [1, 3][i]!;
+      const shown = shownReports(client, first.startTick);
+      expect(shown.countdown, client.peer).toEqual([3, 2, 1, 0]);
+      // 2, 1 and go on the tick they show, as the host's.
+      expect(shown.countdownTicks.slice(1)).toEqual(hostFirst.countdownTicks.slice(1));
+      expect(shown.gates(slot)).toEqual(hostFirst.gates(slot));
+      expect(shown.finished(slot).length).toBe(1);
+    }
+    expect(shownReports(after, first.startTick).countdown).toEqual([]);
+    expect(shownReports(inCountdown, second.startTick).countdown).toEqual([1, 0]);
+    // Results from the confirmed state: each finish reported once, the host's.
+    const finishes = [...sim.host.confirmedReports.values()].filter((report) => report.startsWith(`${first.startTick}:`) && report.includes('finished'));
+    expect(finishes.join(' ').match(/finished/g)!.length).toBe(4);
+    for (const client of [guests[0]!, guests[2]!]) {
+      expect([...client.confirmedReports.values()].filter((report) => report.startsWith(`${first.startTick}:`) && report.includes('finished'))).toEqual(finishes);
+    }
+  });
+});
+
+describe('lobby net: race prediction and bounds', { timeout: 120_000 }, () => {
+  it('a start and an end are one rewind each, the shown race on time from the countdown on, and reports once', () => {
+    for (const [delay, loss] of [[80, 0.02], [150, 0]] as const) {
+      const sim = new Sim(93 + delay, RACE_SETTINGS);
+      sim.addHost().held = NO_INPUT_CODE;
+      const link: LinkConfig = { delay, jitter: delay / 10 + 2, loss, reorder: loss / 2, duplicate: 0.01 };
+      const guests = [1, 2].map((i) => sim.addGuest(i, link));
+      for (const guest of guests) {
+        guest.held = NO_INPUT_CODE;
+        sim.watch(guest);
+      }
+      sim.run(2_000);
+      const before = guests.map((guest) => guestNet(guest).stats.rewinds);
+      const host = hostOf(sim);
+      expect(host.startRace()).toBe(true);
+      sim.run(5_000);
+      expect(raceOf(sim.host)!.phase).toBe('running');
+      expect(host.endRace()).toBe(true);
+      sim.run(2_000);
+      const race = raceOf(sim.host)!;
+      expect(race.phase).toBe('ended');
+      expect(sim.mismatches()).toEqual([]);
+      const hostReports = shownReports(sim.host, race.startTick);
+      expect(hostReports.countdown).toEqual([3, 2, 1, 0]);
+      for (const guest of guests) {
+        const net = guestNet(guest);
+        expect(net.stats.rewinds - before[guests.indexOf(guest)]!).toBe(2);
+        expect(net.stats.rewindReasons.race).toBe(2);
+        const check = predictionCheck(sim, guest, 2_000);
+        expect(check.wrongPredictable).toEqual([]);
+        expect(check.appeared).toEqual([]);
+        // Wrong only where a start or an end wasn't confirmed yet, or its replay was still on its way.
+        const near = (tick: number, at: number) => tick >= at && tick <= at + net.stats.maxHorizon + REPLAY_STEPS_PER_TICK;
+        const wrong = guest.watch!.shown.filter((record) => record.at >= 2_000 && sim.host.hashes.has(record.shown) && sim.host.hashes.get(record.shown) !== record.hash);
+        expect(wrong.length).toBeGreaterThan(0);
+        expect(wrong.filter((record) => !near(record.shown, race.startTick) && !near(record.shown, race.endTick)).map((record) => record.shown)).toEqual([]);
+        const shown = shownReports(guest, race.startTick);
+        expect(shown.countdown).toEqual([3, 2, 1, 0]);
+        // 3 when the start is confirmed, 2, 1 and go on their tick.
+        expect(shown.countdownTicks[0]).toBe(race.startTick + 1);
+        expect(shown.countdownTicks.slice(1)).toEqual(hostReports.countdownTicks.slice(1));
+        expect(reportCheck(sim, guest)).toEqual([]);
+        expect(guest.confirmedReports.get(race.endTick)).toBe(`${race.startTick}: ended`);
+        expect(net.stats.routeGenerations).toBe(1);
+        console.log(`${delay} ms: ${check.right}/${check.shown} shown states right, rewinds ${net.stats.rewinds}, horizon max ${net.stats.maxHorizon}`);
+      }
+    }
+  });
+
+  it('an honest host starting as often as it may: no start or snapshot held for the route budget, no frame resync', () => {
+    const sim = new Sim(101, RACE_SETTINGS);
+    sim.addHost();
+    const lossy = (delay: number): LinkConfig => ({ delay, jitter: delay / 10 + 2, loss: 0.05, reorder: 0.03, duplicate: 0.01 });
+    const guests = [sim.addGuest(1, lossy(80)), sim.addGuest(2, lossy(250)), sim.addGuest(3, lossy(80))];
+    const host = hostOf(sim);
+    sim.run(2_000);
+    let starts = 0;
+    for (let t = 0; t < 30_000; t += 20) {
+      if (host.startRace()) starts++;
+      if (t === 4_000) sim.stall(guests[0]!, 3_000);
+      if (t === 12_000) sim.stall(guests[1]!, 9_000);
+      if (t === 20_000) guests[2]!.hidden = true;
+      if (t === 25_000) guests[2]!.hidden = false;
+      sim.run(20);
+    }
+    sim.run(4_000);
+    expect(starts).toBeGreaterThanOrEqual(Math.floor(30_000 / ((MIN_RACE_START_GAP + RACE_LEAD) * TICK_MS)));
+    expect(sim.mismatches()).toEqual([]);
+    for (const guest of guests) {
+      const net = guestNet(guest);
+      expect(net.status(), guest.peer).toBe('running');
+      expect(net.stats.routesRefused, guest.peer).toBe(0);
+      expect(net.stats.resyncReasons.frame, guest.peer).toBe(0);
+      expect(raceOf(guest)).toEqual(raceOf(sim.host));
+      expect(net.racePeers).toEqual(host.racePeers);
+    }
+    console.log(`honest starts: ${starts} in 30 s; resync requests ${guests.map((guest) => guestNet(guest).stats.resyncRequests).join('/')}`);
+  });
+
+  it('a hostile host: starts without a route, a start every frame, snapshots of races that can not be; bounded and recovered', () => {
+    const sim = new Sim(97, RACE_SETTINGS);
+    sim.addHost();
+    const client = sim.addGuest(1, { ...PERFECT, delay: 30, jitter: 3 });
+    sim.run(2_000);
+    const guest = guestNet(client);
+    const hostPeer = sim.host.peer;
+    const host = hostOf(sim);
+    const forgeAt = () => guest.tick()! + guest.buffered();
+    const frameAt = (tick: number, race: Frame['race']): Frame => ({ tick, events: [], race, mask: 0b11, codes: lobbyInputs(), hash: null });
+    // frameFits refuses seeds that aren't uint32 and needs no route for them.
+    for (const seed of [-1, 1.5, 2 ** 32, NaN]) expect(frameFits(client.world, guest.slots, frameAt(guest.tick()!, { kind: 'start', seed }))).toBe(false);
+    expect(frameFits(client.world, guest.slots, frameAt(guest.tick()!, { kind: 'end' }))).toBe(false); // no race
+    // A start its world has no route for: a frame that doesn't fit, a resync, never a throw.
+    client.world.routes.set(123, null);
+    let tick = forgeAt();
+    guest.receive(hostPeer, 'inputs', encodeFramesPacket(tick, [encodeFrame(frameAt(tick, { kind: 'start', seed: 123 }))], 0));
+    sim.run(1_000);
+    expect(guest.stats.resyncReasons.frame).toBe(1);
+    expect(guest.status()).toBe('running');
+    expect(raceOf(client)).toBe(null);
+    // A start in every frame, each with another seed, and a snapshot with another race in every message.
+    const started = performance.now();
+    const generated = countGenerations(client.world);
+    const local = Math.floor(sim.now(client) / TICK_MS);
+    let snapshots = 0;
+    for (let i = 0; i < 180; i++) {
+      tick = forgeAt();
+      const frames = Array.from({ length: 8 }, (_, k) => encodeFrame(frameAt(tick + k, { kind: 'start', seed: 1000 + i * 8 + k })));
+      guest.receive(hostPeer, 'inputs', encodeFramesPacket(tick, frames, 0));
+      const state = structuredClone(client.world.state) as LobbyState;
+      state.race = { seed: 50_000 + i, phase: 'countdown', startTick: state.tick, endTick: NO_TICK, racers: state.cars.map((car) => (car ? { nextGate: 0, finishTick: NO_TICK, left: false } : null)) };
+      guest.receive(hostPeer, 'control', encodeSnapshot({ digest: settingsDigest(client.world), slots: [...guest.slots], racePeers: [...guest.slots], state }));
+      snapshots++;
+      sim.run(16);
+    }
+    const seconds = (Math.floor(sim.now(client) / TICK_MS) - local) / 60;
+    const cost = performance.now() - started;
+    console.log(`hostile starts: ${generated.count} routes generated in ${seconds.toFixed(1)} s, ${guest.stats.routesRefused} held, ${snapshots} snapshots, ${cost.toFixed(0)} ms`);
+    expect(generated.count).toBeLessThanOrEqual(ROUTE_BURST + Math.ceil((seconds * 1000) / ROUTE_REFILL_MS));
+    expect(guest.stats.routesRefused).toBeGreaterThan(0);
+    expect(client.world.routes.size).toBeLessThanOrEqual(4);
+    // A joiner waiting for its first snapshot (its link not up yet) gets snapshots of races no step reaches, who-raced
+    // lists that don't fit, and races its world can't hold (a seed with no route there, a gate past the route's).
+    const joiner = sim.addGuest(2, { ...PERFECT, delay: 30, jitter: 3 });
+    sim.linkDown(joiner, 1_000);
+    const fresh = guestNet(joiner);
+    const base = structuredClone(host.world.state) as LobbyState;
+    const racers = base.cars.map((car) => (car ? { nextGate: 0, finishTick: NO_TICK, left: false } : null));
+    const race = (fields: Partial<LobbyRace>): LobbyRace => ({ seed: 7, phase: 'running', startTick: base.tick - COUNTDOWN_TICKS - 10, endTick: NO_TICK, racers: structuredClone(racers), ...fields });
+    const pastGates = race({});
+    pastGates.racers[1] = { nextGate: 200, finishTick: NO_TICK, left: false };
+    joiner.world.routes.set(77, null);
+    const nobody = Array.from({ length: MAX_PLAYERS }, () => null);
+    const forged: [string, LobbyState, (string | null)[], boolean][] = [
+      ['running before go', { ...base, race: race({ startTick: base.tick - 10 }) }, [...host.slots], false],
+      ['who raced missing', { ...base, race: race({}) }, [host.slots[0]!, ...nobody.slice(1)], false],
+      ['a racer in the race with another player', { ...base, race: race({}) }, [host.slots[1]!, host.slots[0]!, ...nobody.slice(2)], false],
+      ['who raced without a race', base, [...host.slots], false],
+      ['no route there', { ...base, race: race({ seed: 77 }) }, [...host.slots], true],
+      ['a gate past the route', { ...base, race: pastGates }, [...host.slots], true],
+    ];
+    const joinerGenerations = countGenerations(joiner.world);
+    for (const [name, state, racePeers, decodes] of forged) {
+      const bytes = encodeSnapshot({ digest: settingsDigest(joiner.world), slots: [...host.slots], racePeers, state });
+      expect(decodeSnapshot(bytes).ok, name).toBe(decodes);
+      joinerGenerations.on = false;
+      expect(decodeSnapshot(bytes, joiner.world).ok, name).toBe(false);
+      joinerGenerations.on = true;
+      fresh.receive(hostPeer, 'control', bytes);
+    }
+    const duplicate = encodeSnapshot({ digest: 0, slots: [...host.slots], racePeers: [host.slots[0]!, host.slots[0]!, ...nobody.slice(2)], state: { ...base, race: race({}) } });
+    expect(decodeSnapshot(duplicate).ok).toBe(false);
+    expect(fresh.stats.badPackets).toBe(forged.length);
+    expect(fresh.stats.snapshotsApplied).toBe(0);
+    expect(joinerGenerations.count).toBe(0); // seed 7's was cached by the test's own decode above
+    for (const net of [guest, fresh]) expect(net.stats.caught).toBe(0);
+    // The host behaves again: the guest recovers and stays with it, through a real race (once the resync window the
+    // forged storm's requests used up at the real host has passed).
+    sim.run(RESYNC_WINDOW * TICK_MS + 3_000);
+    expect(host.startRace()).toBe(true);
+    sim.run(5_000);
+    for (const each of [client, joiner]) {
+      expect(guestNet(each).status()).toBe('running');
+      expect(raceOf(each)).toEqual(raceOf(sim.host));
+      expect(guestNet(each).racePeers).toEqual(host.racePeers);
+      const last = Math.max(...each.hashes.keys());
+      const recent = [...each.hashes].filter(([t]) => t > last - 300);
+      expect(recent.every(([t, hash]) => sim.host.hashes.get(t) === hash)).toBe(true);
+    }
+    expect(guestNet(joiner).ownSlot()).toBe(2);
+    expect(raceOf(joiner)!.racers[2]).not.toBe(null);
+    expect(cost).toBeLessThan(3_000);
+  });
+
+  it('a finish and an end a snapshot jumps over still reach the screen through raceConfirmed', () => {
+    const lobby = () => {
+      const sim = new Sim(103, RACE_SETTINGS);
+      sim.addHost();
+      sim.drive(sim.host);
+      const guest = sim.addLinkedGuest(1, { delay: 40, jitter: 4, loss: 0, reorder: 0, duplicate: 0 });
+      guest.held = NO_INPUT_CODE;
+      sim.run(1_000);
+      expect(hostOf(sim).startRace()).toBe(true);
+      return { sim, guest };
+    };
+    // The same run twice: the first finds when the host finishes.
+    const twin = lobby().sim;
+    expect(runUntil(twin, () => (raceOf(twin.host)?.racers[0]?.finishTick ?? NO_TICK) !== NO_TICK, 120_000)).toBe(true);
+    const { sim, guest } = lobby();
+    const host = hostOf(sim);
+    sim.run(twin.time - sim.time - 1_500);
+    // Its link down over the host's finish, then over the host's end.
+    sim.linkDown(guest, 3_000);
+    sim.run(1_600);
+    expect(raceOf(sim.host)!.racers[0]!.finishTick).not.toBe(NO_TICK);
+    const finish = raceOf(sim.host)!.racers[0]!.finishTick;
+    sim.run(4_000);
+    const afterFinish = guest.raceConfirmed.filter((call) => call.restored && call.race?.racers[0]?.finishTick === finish);
+    expect(afterFinish.length).toBeGreaterThan(0);
+    // The finish's step itself was jumped over.
+    expect(guest.raceConfirmed.some((call) => !call.restored && call.tick === finish)).toBe(false);
+    sim.linkDown(guest, 3_000);
+    sim.run(500);
+    expect(host.endRace()).toBe(true);
+    sim.run(5_000);
+    expect(raceOf(sim.host)!.phase).toBe('ended');
+    const ended = guest.raceConfirmed.filter((call) => call.race?.phase === 'ended');
+    expect(ended.length).toBeGreaterThan(0);
+    expect(ended[0]!.restored).toBe(true);
+    expect(ended[0]!.race).toEqual(raceOf(sim.host));
+    expect(guestNet(guest).stats.snapshotsApplied).toBeGreaterThanOrEqual(3);
+    expect(sim.mismatches()).toEqual([]);
+  });
+
+  it('a race ends by its grace after the first finish, every state equal', () => {
+    const sim = new Sim(99, RACE_SETTINGS);
+    sim.addHost().held = NO_INPUT_CODE; // the host's racer stays on the grid
+    const guest = sim.addGuest(1, { delay: 20, jitter: 4, loss: 0.02, reorder: 0.01, duplicate: 0 });
+    sim.drive(guest);
+    sim.run(1_000);
+    expect(hostOf(sim).startRace()).toBe(true);
+    expect(runUntil(sim, () => raceOf(sim.host)?.phase === 'ended', 150_000)).toBe(true);
+    sim.run(500);
+    const race = raceOf(sim.host)!;
+    expect(race.racers[1]!.finishTick).toBeGreaterThan(0);
+    expect(race.racers[0]!.finishTick).toBe(NO_TICK);
+    expect(race.endTick).toBe(race.racers[1]!.finishTick + LOBBY_RACE_GRACE);
+    expect(raceOf(guest)).toEqual(race);
+    expect(sim.mismatches()).toEqual([]);
+    expect(reportCheck(sim, guest)).toEqual([]);
   });
 });
