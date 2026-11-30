@@ -119,6 +119,28 @@ export interface RaceSoundTuning {
   finishLevel: number;
 }
 
+// The other cars' voices (audio/carVoices.ts). Their level is `busGains.cars`.
+export interface CarVoiceTuning {
+  refDistance: number; // m: nearer than this a car is as loud as at this distance
+  rolloff: number; // the inverse model's rolloffFactor
+  maxDistance: number; // m: silent from here
+  fadeMeters: number; // the last metres before maxDistance, over which the level falls to 0
+  sourceHeight: number; // m: where on the car the sound sits
+  // Other cars' pedals aren't known here: a car is read as on the throttle unless its speed falls faster than this
+  liftDecel: number; // m/s²
+  standingSpeed: number; // m/s: slower than this a car is read as off the throttle
+}
+
+export const DEFAULT_CAR_VOICE_TUNING: Readonly<CarVoiceTuning> = {
+  refDistance: 5,
+  rolloff: 1,
+  maxDistance: 120,
+  fadeMeters: 30,
+  sourceHeight: 0.7,
+  liftDecel: 1,
+  standingSpeed: 0.1,
+};
+
 // Numbers to tune by ear; the dev menu's Sound page edits this object and the audio module reads it on `retune`.
 export interface AudioTuning {
   volumeCurve: number; // master gain = (volume / steps) ^ this, so each step sounds like the one before
@@ -131,6 +153,7 @@ export interface AudioTuning {
   impacts: ImpactTuning;
   ambience: AmbienceTuning;
   race: RaceSoundTuning;
+  cars: CarVoiceTuning;
 }
 
 export const DEFAULT_ENGINE_TUNING: Readonly<EngineTuning> = {
@@ -250,7 +273,7 @@ export const DEFAULT_RACE_SOUND_TUNING: Readonly<RaceSoundTuning> = {
 export const DEFAULT_AUDIO_TUNING: Readonly<AudioTuning> = {
   volumeCurve: 1.5,
   topGain: 1,
-  busGains: { world: 1, interface: 1, ambience: 1 },
+  busGains: { world: 1, interface: 1, ambience: 1, cars: 0.4 },
   blipGain: 0.12,
   blipHertz: 880,
   engine: DEFAULT_ENGINE_TUNING,
@@ -258,10 +281,11 @@ export const DEFAULT_AUDIO_TUNING: Readonly<AudioTuning> = {
   impacts: DEFAULT_IMPACT_TUNING,
   ambience: DEFAULT_AMBIENCE_TUNING,
   race: DEFAULT_RACE_SOUND_TUNING,
+  cars: DEFAULT_CAR_VOICE_TUNING,
 };
 
 export function createAudioTuning(): AudioTuning {
-  const { engine, tyres, impacts, ambience, race } = DEFAULT_AUDIO_TUNING;
+  const { engine, tyres, impacts, ambience, race, cars } = DEFAULT_AUDIO_TUNING;
   return {
     ...DEFAULT_AUDIO_TUNING,
     busGains: { ...DEFAULT_AUDIO_TUNING.busGains },
@@ -270,5 +294,6 @@ export function createAudioTuning(): AudioTuning {
     impacts: { ...impacts },
     ambience: { ...ambience },
     race: { ...race },
+    cars: { ...cars },
   };
 }

@@ -2,6 +2,7 @@ import './style.css';
 import { parseUrlParams } from './dev/urlParams.ts';
 import { browserContextFactory, createAudio, installGestureStart, installVisibility, shouldBlip } from './audio/audio.ts';
 import { ambienceHeard, createAmbience } from './audio/ambience.ts';
+import { createCarVoices, inferThrottle, listenerPose, voiceFrame, type CarVoiceFrame } from './audio/carVoices.ts';
 import { createEngine, engineHeard, engineSpeed } from './audio/engine.ts';
 import { createThuds } from './audio/impacts.ts';
 import { createRaceCues, createRaceSounds, cueShownEvent, observeRace, takeCue } from './audio/raceSounds.ts';
@@ -644,6 +645,9 @@ const engine = createEngine(audio, audioTuning);
 const screech = createScreech(audio, audioTuning);
 const thuds = createThuds(audio, audioTuning);
 const ambience = createAmbience(audio, audioTuning);
+const carVoices = createCarVoices(audio, audioTuning);
+const carVoiceFrames: CarVoiceFrame[] = [];
+const otherThrottles: number[] = []; // by slot, the last reading of each other car's throttle
 const raceSounds = createRaceSounds(audio, audioTuning);
 const raceCues = createRaceCues();
 const raceSoundLog: { kind: string; time: number; tick: number }[] = []; // audio=debug only
@@ -658,6 +662,7 @@ if (urlParams.audioDebug) {
     waveform: audio.waveform,
     engine: () => ({ ...engine.targets(), ...engineInput }),
     screech: () => ({ ...screech.targets(), ...screechInput }),
+    cars: () => ({ voices: carVoices.describe(), leaving: carVoices.leaving() }),
     ambience: () => ({ ...ambience.targets(), ...ambienceInput }),
     raceSounds: () => ({ playing: raceSounds.playing(), played: raceSounds.played(), log: raceSoundLog.splice(0) }),
     thuds: () => ({ playing: thuds.playing(), played: thuds.played(), impacts: impactLog.splice(0) }),
@@ -1246,6 +1251,7 @@ const devMenu = createDevMenu(
       audio.retune();
       engine.retune();
       screech.retune();
+      carVoices.retune();
       thuds.retune();
       ambience.retune();
     },
@@ -1837,6 +1843,19 @@ function frame(timeMs: number) {
   ambienceInput.topSpeed = engineInput.topSpeed;
   ambienceInput.car = carHeard;
   ambience.update(ambienceInput, ambienceHeard(gameState));
+  // Other players' cars are heard from where they are drawn, as seen from the camera.
+  carVoiceFrames.length = 0;
+  if (lobby) {
+    for (const other of others) {
+      const now = lobby.world.state.cars[other.slot];
+      const before = lobby.world.previousCars[other.slot];
+      const throttle = now && before ? inferThrottle(before, now, otherThrottles[other.slot] ?? 0, audioTuning.cars) : 0;
+      carVoiceFrames.push(voiceFrame(other.slot, other.car, throttle));
+    }
+  }
+  for (let slot = 0; slot < otherThrottles.length; slot++) otherThrottles[slot] = 0;
+  for (const voice of carVoiceFrames) otherThrottles[voice.slot] = voice.throttle;
+  carVoices.update(carVoiceFrames, listenerPose(camera), lobby ? lobby.world.carSettings.topSpeed : 0, engineHeard(gameState, world.race !== null));
 
   giveUpOnScreen = false;
   // The HUD's panels this frame, which the other players' names keep clear of; null when no names are drawn.

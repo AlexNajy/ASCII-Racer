@@ -188,7 +188,7 @@ npm run backend:stop   # stop it
   - [x] Tires and impacts: a screech that fades in with drift, thuds by collision speed
   - [x] Ambience: a low city hum
   - [x] Race sounds: countdown, checkpoint, finish
-- [ ] **19. Lobbies**
+- [x] **19. Lobbies**
   - [x] Minimap scale for large cities: a smaller cell count per block when the map would cover more than about a third of the screen height (10×10 cities on laptop screens)
   - [x] Create lobby screen: settings, generated city, lobby code
   - [x] Join lobby screen and lobby presence over Supabase Realtime
@@ -198,16 +198,16 @@ npm run backend:stop   # stop it
   - [x] Other players' cars on screen: garage look, nickname over the car, markers on the minimap
   - [x] Car against car collisions in the simulation
   - [x] Rollback: late inputs rewind and replay the simulation, tested headless with simulated delay and loss
-  - [ ] Crash effects on predicted ticks: a guest's debris and thuds at the moment its screen shows the crash, instead of late by the prediction horizon (0.15 s on a near link, 0.4 s at 150 ms one way)
-    - blocked: built twice and failed review twice (hits a replay found were lost, then a guessed hit and the real one were both thrown; guessed hits that never happen can't be taken back: 252 against 125 real ones in random play at 250 ms). Effects come from the confirmed steps instead. For the owner: is the late thud good enough, or should this be tried again another way
   - [x] Lobby race in the lobby world: a race as part of the lobby simulation (route from a seed, everyone on a start grid, countdown, gates and a finish tick per car, an end, then free driving with the results kept), in the snapshots, the binary form and the hash
   - [x] Lobby race over the links: the host's race start and end ride in the frames like joins, a joiner's snapshot carries the race, the prediction steps it
   - [x] Lobby race on screen: the host starts a route (and another, or changes the settings), gates, race HUD, route on the minimap, countdown and race sounds, a results board at the end, then free driving
-  - [ ] Positional sound for other cars (`PannerNode`)
+  - [x] Positional sound for other cars (`PannerNode`)
 - [ ] **20. Release**
   - [ ] Page title, description, social preview image, favicon
   - [ ] Performance pass: 60 fps at default settings, first load size and time
   - [ ] Narrow gaps: a car steering in a gap barely wider than itself sinks into the buildings beside it and can come out the other side (collisions never turn the car); a car must never end up inside a building. Single-player physics: needs a simulation version bump and new reference values, deployed with the server
   - [ ] Alley locks (after Narrow gaps): two cars meeting in a 4 m alley or alley crossing of a mid-density block can end up to 1 m inside each other for 20 s and jammed so that one can't drive away; a car must always be able to drive away and cars stay out of each other in alleys too. The diagnosis and what was tried are in `docs/lobbies.md`. Lobby simulation: a `LOBBY_VERSION` bump
+  - [ ] Crash effects on predicted ticks: a guest's debris and thuds at the moment its screen shows the crash, instead of late by the prediction horizon (0.15 s on a near link, 0.4 s at 150 ms one way)
+    - blocked: built twice and failed review twice (hits a replay found were lost, then a guessed hit and the real one were both thrown; guessed hits that never happen can't be taken back: 252 against 125 real ones in random play at 250 ms). Effects come from the confirmed steps instead. For the owner: is the late thud good enough, or should this be tried again another way
   - [ ] Play through every mode from the built site and fix what breaks
   - [ ] README: what the game is, how to play, the link

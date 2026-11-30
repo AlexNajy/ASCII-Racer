@@ -58,11 +58,36 @@ export interface BufferSourceLike extends NodeLike {
   start(when: number, offset?: number): void;
   stop(when: number): void;
 }
+export interface PannerLike extends NodeLike {
+  panningModel: string;
+  distanceModel: string;
+  refDistance: number;
+  maxDistance: number;
+  rolloffFactor: number;
+  positionX: ParamLike;
+  positionY: ParamLike;
+  positionZ: ParamLike;
+}
+// Firefox's AudioListener has only the two deprecated methods, no params; Chrome and Safari have both.
+export interface ListenerLike {
+  positionX?: ParamLike;
+  positionY?: ParamLike;
+  positionZ?: ParamLike;
+  forwardX?: ParamLike;
+  forwardY?: ParamLike;
+  forwardZ?: ParamLike;
+  upX?: ParamLike;
+  upY?: ParamLike;
+  upZ?: ParamLike;
+  setPosition?(x: number, y: number, z: number): void;
+  setOrientation?(forwardX: number, forwardY: number, forwardZ: number, upX: number, upY: number, upZ: number): void;
+}
 export interface ContextLike {
   readonly state: string;
   readonly currentTime: number;
   readonly sampleRate: number;
   readonly destination: NodeLike;
+  readonly listener: ListenerLike;
   resume(): Promise<void>;
   createGain(): GainLike;
   createDynamicsCompressor(): CompressorLike;
@@ -71,6 +96,7 @@ export interface ContextLike {
   createBiquadFilter(): FilterLike;
   createBuffer(channels: number, length: number, sampleRate: number): BufferLike;
   createBufferSource(): BufferSourceLike;
+  createPanner(): PannerLike;
 }
 
 export type AudioState = 'none' | 'suspended' | 'running';
@@ -82,6 +108,9 @@ export interface AudioStats {
   peakDb: number;
 }
 
+// Buses made with the graph; any other (the other cars' `cars`) is made when its first source asks, so a graph that
+// never needs it has no node for it.
+const EAGER_BUSES = ['world', 'interface', 'ambience'];
 const RAMP_SECONDS = 0.005; // time constant of gain changes, so none clicks
 const HIDE_SECONDS = 0.02; // time constant of the master's fade when the tab is hidden or shown
 const LIMITER = { threshold: -6, knee: 6, ratio: 12, attack: 0.003, release: 0.25 };
@@ -180,7 +209,7 @@ export function createAudio(makeContext: (() => ContextLike) | null, tuning: Aud
     limiter.connect(context.destination);
     limiter.connect(analyser);
     ctx = context;
-    for (const name of Object.keys(tuning.busGains)) bus(name);
+    for (const name of EAGER_BUSES) bus(name);
     for (const callback of waiting.splice(0)) callback(self, context);
   }
 

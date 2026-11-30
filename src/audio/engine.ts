@@ -118,6 +118,15 @@ export const SILENCE_SECONDS = 0.12; // fading out when the car leaves the scree
 const NOISE_Q = 0.8;
 const HIGHPASS_Q = Math.SQRT1_2;
 
+// How one of several voices differs from the others, so voices built in the same frame don't add in phase: their
+// sources start at `startAt` (audio time), the noise `noiseOffset` seconds into its buffer, the notes `cents` off.
+export interface VoiceSpread {
+  startAt: number;
+  noiseOffset: number;
+  cents: number;
+}
+export const SAME_VOICE: Readonly<VoiceSpread> = { startAt: 0, noiseOffset: 0, cents: 0 };
+
 export interface EngineGraph {
   saw: OscillatorLike;
   square: OscillatorLike;
@@ -141,6 +150,7 @@ export function buildEngine(
   output: NodeLike,
   count: <T extends NodeLike>(node: T) => T,
   tuning: EngineTuning,
+  spread: Readonly<VoiceSpread> = SAME_VOICE,
 ): EngineGraph {
   const oscillator = (type: string, hertz: number) => {
     const node = count(context.createOscillator());
@@ -183,8 +193,9 @@ export function buildEngine(
     level: gain(0),
     highpass: filter('highpass', tuning.highpassHertz, HIGHPASS_Q),
   };
-  graph.saw.detune.value = tuning.detuneCents;
-  graph.square.detune.value = -tuning.detuneCents;
+  graph.saw.detune.value = tuning.detuneCents + spread.cents;
+  graph.square.detune.value = -tuning.detuneCents + spread.cents;
+  graph.sub.detune.value = spread.cents;
   graph.noise.buffer = buffer;
   graph.noise.loop = true;
 
@@ -200,7 +211,8 @@ export function buildEngine(
   graph.wobble.connect(graph.wobbleDepth);
   for (const pitched of [graph.saw, graph.square, graph.sub]) graph.wobbleDepth.connect(pitched.detune);
 
-  for (const source of [graph.saw, graph.square, graph.sub, graph.wobble, graph.noise]) source.start(0);
+  for (const source of [graph.saw, graph.square, graph.sub, graph.wobble]) source.start(spread.startAt);
+  graph.noise.start(spread.startAt, spread.noiseOffset);
   return graph;
 }
 
@@ -218,12 +230,12 @@ export function driveEngine(graph: EngineGraph, targets: EngineTargets, heard: b
 }
 
 // The tuning values the graph holds as fixed settings, applied again after a dev slider change.
-export function retuneEngine(graph: EngineGraph, tuning: EngineTuning, time: number): void {
+export function retuneEngine(graph: EngineGraph, tuning: EngineTuning, time: number, cents = 0): void {
   graph.sawGain.gain.setTargetAtTime(tuning.sawMix, time, LEVEL_SECONDS);
   graph.squareGain.gain.setTargetAtTime(tuning.squareMix, time, LEVEL_SECONDS);
   graph.subGain.gain.setTargetAtTime(tuning.subMix, time, LEVEL_SECONDS);
-  graph.saw.detune.value = tuning.detuneCents;
-  graph.square.detune.value = -tuning.detuneCents;
+  graph.saw.detune.value = tuning.detuneCents + cents;
+  graph.square.detune.value = -tuning.detuneCents + cents;
   graph.wobble.frequency.setTargetAtTime(tuning.wobbleHertz, time, LEVEL_SECONDS);
   graph.lowpass.Q.setTargetAtTime(tuning.resonance, time, LEVEL_SECONDS);
   graph.highpass.frequency.setTargetAtTime(tuning.highpassHertz, time, LEVEL_SECONDS);

@@ -394,6 +394,13 @@ export function createDevMenu(
   ambienceSlider('speed ducking (share)', 'duck', 0, 1, 0.01);
   ambienceSlider('level with the car (share)', 'carShare', 0, 1, 0.01);
   ambienceSlider('high-pass (Hz)', 'highpassHertz', 10, 200, 1);
+  const cars = soundTuning.cars;
+  const otherCarSlider = (label: string, key: keyof typeof cars, min: number, max: number, step: number) =>
+    slider(soundPage, `Other cars ${label}`, cars[key], min, max, step, (value) => ((cars[key] = value), retune()));
+  otherCarSlider('reference distance (m)', 'refDistance', 1, 30, 0.5);
+  otherCarSlider('rolloff', 'rolloff', 0, 4, 0.05);
+  otherCarSlider('silent from (m)', 'maxDistance', 20, 400, 5);
+  otherCarSlider('fade over (m)', 'fadeMeters', 1, 100, 1);
   const impacts = soundTuning.impacts;
   const impactSlider = (label: string, key: keyof typeof impacts, min: number, max: number, step: number) =>
     slider(soundPage, `Thud ${label}`, impacts[key], min, max, step, (value) => ((impacts[key] = value), retune()));

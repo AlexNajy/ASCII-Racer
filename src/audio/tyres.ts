@@ -1,5 +1,5 @@
 import { noiseBuffer, type Audio, type BufferSourceLike, type ContextLike, type FilterLike, type GainLike, type NodeLike, type OscillatorLike } from './audio.ts';
-import { SILENCE_SECONDS } from './engine.ts';
+import { SAME_VOICE, SILENCE_SECONDS, type VoiceSpread } from './engine.ts';
 import type { AudioTuning, TyreTuning } from './tuning.ts';
 
 // The tyre screech: a continuous synthesised sound, silent (level 0) unless the car slides.
@@ -60,6 +60,7 @@ export function buildScreech(
   output: NodeLike,
   count: <T extends NodeLike>(node: T) => T,
   tuning: TyreTuning,
+  spread: Readonly<VoiceSpread> = SAME_VOICE,
 ): ScreechGraph {
   const gain = (value: number) => {
     const node = count(context.createGain());
@@ -99,8 +100,8 @@ export function buildScreech(
   graph.wobble.connect(graph.wobbleDepth);
   for (const band of [graph.main, graph.spread, graph.harmonic]) graph.wobbleDepth.connect(band.detune);
 
-  graph.noise.start(0);
-  graph.wobble.start(0);
+  graph.noise.start(spread.startAt, spread.noiseOffset);
+  graph.wobble.start(spread.startAt);
   return graph;
 }
 
