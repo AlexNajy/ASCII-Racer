@@ -24,6 +24,11 @@ export const LOBBY_ROW_LABELS: Record<LobbyRow, string> = {
   routeLength: 'route length',
   create: 'create',
 };
+export const APPLY_LABEL = 'apply'; // the create row's label on the host's settings screen of a running lobby
+
+export function lobbyRowLabel(row: LobbyRow, apply = false): string {
+  return row === 'create' && apply ? APPLY_LABEL : LOBBY_ROW_LABELS[row];
+}
 
 export type LobbyDraft = Omit<LobbySettings, 'seed'> & { seed: number | null };
 
@@ -42,17 +47,23 @@ export interface CreateLobbyScreen {
   selected: number; // index into LOBBY_ROWS
   draft: LobbyDraft;
   editing: SeedEdit | null;
+  apply?: boolean; // the host's screen in its lobby: `apply` in place of `create`
 }
 
 export interface CreateLobbyChange {
   screen: CreateLobbyScreen;
-  leave: boolean; // back to the main menu
-  create: boolean; // build the lobby's city
+  leave: boolean; // back to the main menu (from the host's lobby screen: back to the lobby)
+  create: boolean; // build the lobby's city (apply the settings)
 }
 
 export const FIRST_LOBBY_ROW = 0;
 export function createLobbyScreen(draft: LobbyDraft = DEFAULT_LOBBY_DRAFT, selected = FIRST_LOBBY_ROW): CreateLobbyScreen {
   return { selected, draft: { ...draft }, editing: null };
+}
+
+// The host's screen in a running lobby: its current settings, seed included, and `apply`.
+export function applyLobbyScreen(settings: LobbySettings, selected = FIRST_LOBBY_ROW): CreateLobbyScreen {
+  return { ...createLobbyScreen({ ...settings }, selected), apply: true };
 }
 
 const CHOICES: Record<ChoiceRow, readonly string[]> = {

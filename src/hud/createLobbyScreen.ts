@@ -1,6 +1,7 @@
 import {
   LOBBY_ROW_LABELS,
   LOBBY_ROWS,
+  lobbyRowLabel,
   LOBBY_VALUE_WIDTH,
   lobbyValue,
   type CreateLobbyScreen,
@@ -31,6 +32,7 @@ import type { TextGrid } from './textGrid.ts';
 export type CreateLobbyView = CreateLobbyScreen;
 
 const TITLE = { title: 'CREATE LOBBY', smallTitle: 'create lobby' };
+const APPLY_TITLE = { title: 'LOBBY', smallTitle: 'lobby settings' }; // the host's screen in its running lobby
 const TITLE_COLOR = 0xffd070;
 const HINT_COLOR = 0x909090;
 const WARNING_COLOR = 0xff9040;
@@ -54,6 +56,8 @@ const COMPACT_HINTS: Record<LobbyRow, string> = {
   routeLength: 'left right: race length',
   create: 'enter create  esc back',
 };
+const APPLY_HINT = 'enter  new city for everyone      esc  back';
+const COMPACT_APPLY_HINT = 'enter apply  esc back';
 const EDIT_HINT = 'enter  save (empty: random)      esc  cancel';
 const INVALID_HINT = `1 to ${LOBBY_SEED_MAX}, or nothing for random`;
 const COMPACT_EDIT_HINT = 'enter save  esc cancel';
@@ -72,9 +76,9 @@ interface Metrics {
   invalidHint: string;
 }
 
-function metrics(compact: boolean): Metrics {
+function metrics(compact: boolean, apply: boolean): Metrics {
   const padding = compact ? COMPACT_PADDING : ENTRY_PADDING;
-  const hints = compact ? COMPACT_HINTS : HINTS;
+  let hints = compact ? COMPACT_HINTS : HINTS;
   const editHint = compact ? COMPACT_EDIT_HINT : EDIT_HINT;
   const invalidHint = compact ? COMPACT_INVALID_HINT : INVALID_HINT;
   const labelLeft = padding + 2; // after the marker and a space
@@ -83,6 +87,7 @@ function metrics(compact: boolean): Metrics {
     valueLeft + LOBBY_VALUE_WIDTH + 2 + padding,
     ...[...Object.values(hints), editHint, invalidHint].map((hint) => hint.length + 2 * padding),
   );
+  if (apply) hints = { ...hints, create: compact ? COMPACT_APPLY_HINT : APPLY_HINT };
   return { padding, labelLeft, valueLeft, innerWidth, panelWidth: innerWidth + 2, hints, editHint, invalidHint };
 }
 
@@ -121,11 +126,12 @@ function panelLines(entrySpacing: number, compact: boolean): PanelLine[] {
   return lines;
 }
 
-// Where everything goes on a grid of this size, or null when not even the smallest style fits.
-export function createLobbyLayout(columns: number, rows: number): CreateLobbyLayout | null {
+// Where everything goes on a grid of this size, or null when not even the smallest style fits; `apply` for the host's
+// screen in its lobby (another title, the apply hint, no wider).
+export function createLobbyLayout(columns: number, rows: number, apply = false): CreateLobbyLayout | null {
   for (const { titleScale, titleScaleY, entrySpacing, compact } of STYLES) {
-    const sizes = metrics(compact);
-    const title = titleRows(TITLE, titleScale, titleScaleY, compact ? 0 : TITLE_BACKING_ROWS);
+    const sizes = metrics(compact, apply);
+    const title = titleRows(apply ? APPLY_TITLE : TITLE, titleScale, titleScaleY, compact ? 0 : TITLE_BACKING_ROWS);
     const lines = panelLines(entrySpacing, compact);
     const gap = compact ? COMPACT_TITLE_GAP : TITLE_GAP;
     const height = title.length + gap + lines.length;
@@ -171,14 +177,14 @@ function rowLine(view: CreateLobbyView, index: number, sizes: Metrics): { at: nu
   const editing = selected && row === 'seed' ? view.editing : null;
   return [
     { at: sizes.padding, text: selected ? MARKER_LEFT : ' ', color: SELECTED_COLOR },
-    { at: sizes.labelLeft, text: LOBBY_ROW_LABELS[row].padEnd(LABEL_WIDTH, ' '), color },
+    { at: sizes.labelLeft, text: lobbyRowLabel(row, view.apply).padEnd(LABEL_WIDTH, ' '), color },
     { at: sizes.valueLeft, text: lobbyValue(row, view.draft, editing).padEnd(LOBBY_VALUE_WIDTH, ' '), color: editing ? EDIT_COLOR : color },
     { at: sizes.innerWidth - 1 - sizes.padding, text: selected ? MARKER_RIGHT : ' ', color: SELECTED_COLOR },
   ];
 }
 
 export function drawCreateLobbyScreen(grid: TextGrid, view: CreateLobbyView): void {
-  const layout = createLobbyLayout(grid.columns, grid.rows);
+  const layout = createLobbyLayout(grid.columns, grid.rows, view.apply);
   if (!layout) return;
   const { title, titleLeft, titleTop, panelLeft, panelTop, lines, metrics: sizes } = layout;
   const { innerWidth } = sizes;

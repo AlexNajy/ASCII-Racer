@@ -5,13 +5,28 @@ import { CELL_WIDTH_MAX, CELL_WIDTH_MIN } from './menu.ts';
 
 describe('parseUrlParams', () => {
   it('is a no-op without parameters', () => {
-    expect(parseUrlParams('')).toEqual({ seed: null, blocks: null, day: null, renderMode: null, camera: null, tick: null, shot: false, drive: false, replay: false, hud: null, cellWidth: null, race: true, gate: null, car: null, state: 'menu', dnf: false, next: null, giveUp: false, board: null, entry: null, edit: null, joinStatus: null, members: null, shape: null, color: null, lobbyDebug: false, audioDebug: false, dailyStorage: true });
+    expect(parseUrlParams('')).toEqual({ seed: null, blocks: null, day: null, renderMode: null, camera: null, tick: null, shot: false, drive: false, replay: false, hud: null, cellWidth: null, race: true, gate: null, car: null, state: 'menu', dnf: false, next: null, giveUp: false, board: null, entry: null, edit: null, joinStatus: null, members: null, lobbyRace: null, guest: false, ask: false, lobbyEdit: false, shape: null, color: null, lobbyDebug: false, audioDebug: false, dailyStorage: true });
   });
 
   it('reads blocks as a whole number from 3 to 14, never with a daily state', () => {
     expect(parseUrlParams('?blocks=10').blocks).toBe(10);
     for (const bad of ['2', '15', '6.5', '', 'x']) expect(() => parseUrlParams(`?blocks=${bad}`), bad).toThrow();
     expect(() => parseUrlParams('?state=daily&day=3&shot&blocks=6')).toThrow();
+  });
+
+  it('reads the held lobby race parameters only with a held lobby', () => {
+    const base = '?state=lobby&tick=300&members=5';
+    expect(parseUrlParams(`${base}&lobbyrace=racing`).lobbyRace).toBe('racing');
+    expect(parseUrlParams(`${base}&lobbyrace=ended&guest=1`).guest).toBe(true);
+    expect(parseUrlParams(`${base}&lobbyrace=countdown&ask=1`).ask).toBe(true);
+    expect(parseUrlParams(`${base}&lobbyedit=1&entry=5`).lobbyEdit).toBe(true);
+    expect(parseUrlParams(`${base}&lobbyedit=1&entry=5`).entry).toBe(5);
+    for (const bad of ['lobbyrace=fast', 'lobbyrace=ended&ask=1', 'lobbyrace=racing&guest=1&ask=1', 'guest=0', 'lobbyedit=1&guest=1', 'ask=1']) {
+      expect(() => parseUrlParams(`${base}&${bad}`), bad).toThrow();
+    }
+    expect(() => parseUrlParams('?state=lobby&lobbyrace=racing')).toThrow(); // not held
+    expect(() => parseUrlParams('?state=race&tick=3&lobbyrace=racing')).toThrow();
+    expect(() => parseUrlParams('?state=lobby&tick=3&members=1&guest=1')).toThrow();
   });
 
   it('reads audio=debug and nothing else', () => {

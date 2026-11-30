@@ -25,12 +25,14 @@ export interface LobbyHudValues {
   players: number;
   status?: string | null; // shown instead of the count, e.g. reconnecting
   names?: LobbyHudName[]; // in lobby order; shown when there are two or more
+  hint?: string | null; // a line under the count: what Enter does (the host's) or who starts races; none without the lobby's simulation
 }
 
 const CODE_COLOR = 0xffd070;
 const PLAYERS_COLOR = 0x909090;
 const STATUS_COLOR = 0xff9040;
 const NAME_COLOR = 0xd0d0d0;
+const HINT_COLOR = 0xa08040;
 const YOU_COLOR = 0xffd070;
 const PADDING = 1;
 const CODE_LABEL = 'LOBBY ';
@@ -65,11 +67,16 @@ export function withoutNames(values: LobbyHudValues): LobbyHudValues {
   return { ...values, names: undefined };
 }
 
+function hintShown(values: LobbyHudValues): boolean {
+  return values.hint !== undefined && values.hint !== null;
+}
+
 export function lobbyPanelSize(values: LobbyHudValues): { width: number; height: number } {
   const lines = lobbyLines(values);
   const names = namesShown(values);
-  const inner = Math.max(...lines.map((line) => line.length), names ? NAME_WIDTH : 0) + 2 * PADDING;
-  return { width: inner + 2, height: 4 + (names ? MAX_PLAYERS : 0) };
+  const hint = hintShown(values) ? values.hint!.length : 0;
+  const inner = Math.max(...lines.map((line) => line.length), names ? NAME_WIDTH : 0, hint) + 2 * PADDING;
+  return { width: inner + 2, height: 4 + (hintShown(values) ? 1 : 0) + (names ? MAX_PLAYERS : 0) };
 }
 
 export function drawLobbyPanel(grid: TextGrid, left: number, top: number, values: LobbyHudValues): void {
@@ -80,6 +87,7 @@ export function drawLobbyPanel(grid: TextGrid, left: number, top: number, values
     text,
     color: i === 0 ? CODE_COLOR : values.status ? STATUS_COLOR : PLAYERS_COLOR,
   }));
+  if (hintShown(values)) rows.push({ text: values.hint!, color: HINT_COLOR });
   if (namesShown(values)) {
     for (const name of values.names!.slice(0, MAX_PLAYERS)) rows.push({ text: nameLine(name), color: name.you ? YOU_COLOR : (name.color ?? NAME_COLOR), link: name.you ? null : name.link });
   }

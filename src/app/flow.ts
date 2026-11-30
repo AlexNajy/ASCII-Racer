@@ -62,7 +62,7 @@ export function carSettingsFor(state: GameState, devSettings: CarSettings): CarS
     state.kind === 'preRace' ||
     state.kind === 'dailyResults' ||
     state.kind === 'lobby' ||
-    ((state.kind === 'race' || state.kind === 'loading') && (state.mode === 'daily' || state.mode === 'lobby' || state.mode === 'joinedLobby'));
+    ((state.kind === 'race' || state.kind === 'loading') && (state.mode === 'daily' || state.mode === 'lobby' || state.mode === 'joinedLobby' || state.mode === 'changedLobby'));
   return fixed ? DAILY_CAR_SETTINGS : devSettings;
 }
 

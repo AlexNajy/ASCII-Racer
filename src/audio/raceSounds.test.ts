@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createAudio } from './audio.ts';
 import { FakeContext } from './fakeContext.ts';
 import {
+  cueShownEvent,
   createRaceCues,
   createRaceSounds,
   NODES_PER_NOTE,
@@ -158,6 +159,21 @@ describe('race cues', () => {
     observeRace(cues, race, 60, null);
     takeCue(cues);
     expect(frame(cues, race, 60, 1)).toBeNull();
+  });
+});
+
+describe('lobby race cues', () => {
+  it('drops a cue reported while the tab is hidden, so nothing plays late on return', () => {
+    const cues = createRaceCues();
+    const race = createRace({} as Route, 0);
+    observeRace(cues, race, COUNTDOWN_TICKS + 10, null);
+    takeCue(cues);
+    cueShownEvent(cues, { kind: 'gate', gate: 1 }, true);
+    observeRace(cues, race, COUNTDOWN_TICKS + 2000, null); // the first frame back, the same race
+    expect(takeCue(cues)).toBeNull();
+    cueShownEvent(cues, { kind: 'gate', gate: 2 }, false);
+    observeRace(cues, race, COUNTDOWN_TICKS + 2001, null);
+    expect(takeCue(cues)).toBe('checkpoint');
   });
 });
 

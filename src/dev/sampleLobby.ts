@@ -33,20 +33,29 @@ export function sampleCars(own: Car, count: number): { slot: number; car: Car }[
   }));
 }
 
-export function sampleLobby(code: string, settings: LobbySettings, count: number, nickname: string): LobbyView {
+// Member i's peer id; member i drives slot i.
+export function samplePeer(index: number): string {
+  return index.toString(16).padStart(16, '0');
+}
+
+// `guest`: the player (still member and slot 0) is a guest and the first made-up member hosts (at least 2 players).
+export function sampleLobby(code: string, settings: LobbySettings, count: number, nickname: string, guest = false): LobbyView {
   const settingsText = serialiseLobbySettings(settings);
+  const hostIndex = guest && count > 1 ? 1 : 0;
   const members: LobbyMember[] = Array.from({ length: count }, (_, i) => ({
-    peer: i.toString(16).padStart(16, '0'),
-    role: i === 0 ? 'host' : 'guest',
+    peer: samplePeer(i),
+    role: i === hostIndex ? 'host' : 'guest',
     nickname: i === 0 ? nickname : NICKNAMES[i - 1],
     shape: i === 0 ? 'coupe' : SAMPLE_CARS[i - 1].shape,
     color: i === 0 ? 'ember' : SAMPLE_CARS[i - 1].color,
     version: lobbyVersionKey(),
     joined: i,
-    ...(i === 0 ? { settings: settingsText } : {}),
-    parsedSettings: i === 0 ? settings : null,
+    ...(i === hostIndex ? { settings: settingsText } : {}),
+    parsedSettings: i === hostIndex ? settings : null,
   }));
-  return { role: 'host', code, status: 'open', members, self: members[0].peer, settings, settingsText };
+  const self = members[0].peer;
+  const ordered = hostIndex === 0 ? members : [members[hostIndex], ...members.filter((_, i) => i !== hostIndex)];
+  return { role: hostIndex === 0 ? 'host' : 'guest', code, status: hostIndex === 0 ? 'open' : 'joined', members: ordered, self, settings, settingsText };
 }
 
 // Made-up links to the sample's other members: round-trip times, one still connecting, one that failed.

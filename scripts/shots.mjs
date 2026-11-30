@@ -30,7 +30,10 @@ const EYE = 1.2;
 // its entry (0 share, 1 menu), 'settings', 'garage' and 'createlobby' the row.
 // edit: with state 'settings', the nickname being typed; with 'createlobby', the seed's digits; with 'joinlobby', the code.
 // joinstatus: with 'joinlobby', the status line (joining, notFound, full, versionMismatch, unavailable, closed).
-// members: with 'lobby', a made-up lobby of that many players (the player hosting).
+// members: with 'lobby', a made-up lobby of that many players (the player hosting; guest: true, a guest).
+// lobbyrace: with 'lobby', a held lobby race (src/dev/sampleRace.ts): 'countdown' and 'racing' that many ticks in,
+// 'watching' the player arriving after the start, 'ended' the results board that many ticks after the host's end;
+// ask: the host's end-race question; lobbyedit: the host's settings screen with apply (entry its row).
 // blocks: blocks per side of the city; viewport: [width, height] of the window instead of 1600 × 900.
 // shape, color: the car's body shape and colour instead of the default red coupe.
 // Positions are for the default seed's city (seed 1); with another seed the same spots show something else.
@@ -104,6 +107,19 @@ const SHOTS = [
   { name: 'lobby-members-small', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', drive: true, members: 8, viewport: [800, 500] },
   { name: 'lobby-members-glyph16', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', drive: true, members: 8, cell: 16, viewport: [640, 400] },
   { name: 'lobby-members-grey', camera: null, mode: 'brightness', tick: 300, state: 'lobby', drive: true, members: 8 },
+  // Lobby races on seed 1 (route seed 1, medium): 5 players on the grid, racing, a player who arrived after the start,
+  // the results with a racer who left and one who never drove, as host and as guest, and the host's screens.
+  { name: 'lobby-race-countdown', camera: null, mode: 'glyphs', tick: 100, state: 'lobby', members: 5, lobbyrace: 'countdown' },
+  { name: 'lobby-race-running', camera: null, mode: 'glyphs', tick: 1200, state: 'lobby', members: 5, lobbyrace: 'racing' },
+  { name: 'lobby-race-running-small', camera: null, mode: 'glyphs', tick: 1500, state: 'lobby', members: 8, lobbyrace: 'racing', viewport: [800, 500] },
+  { name: 'lobby-race-running-glyph16', camera: null, mode: 'glyphs', tick: 1500, state: 'lobby', members: 8, lobbyrace: 'racing', cell: 16, viewport: [640, 400] },
+  { name: 'lobby-race-watching', camera: null, mode: 'glyphs', tick: 1500, state: 'lobby', members: 5, guest: true, lobbyrace: 'watching' },
+  { name: 'lobby-race-ask', camera: null, mode: 'glyphs', tick: 2100, state: 'lobby', members: 5, lobbyrace: 'racing', ask: true },
+  { name: 'lobby-race-board', camera: null, mode: 'glyphs', tick: 400, state: 'lobby', members: 5, lobbyrace: 'ended' },
+  { name: 'lobby-race-board-guest', camera: null, mode: 'glyphs', tick: 400, state: 'lobby', members: 5, guest: true, lobbyrace: 'ended' },
+  { name: 'lobby-race-board-small', camera: null, mode: 'glyphs', tick: 400, state: 'lobby', members: 8, lobbyrace: 'ended', viewport: [800, 500] },
+  { name: 'lobby-race-board-glyph16', camera: null, mode: 'glyphs', tick: 400, state: 'lobby', members: 8, lobbyrace: 'ended', cell: 16, viewport: [640, 400] },
+  { name: 'lobby-settings', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', members: 5, lobbyedit: true, entry: 5 },
   { name: 'loading', camera: null, mode: 'glyphs', tick: 300, state: 'loading' },
   // Day 329 (seed 424449): 10 gates, 1800 m. The flyover's marker runs the route in about 8 s, so 300 and 420 show
   // it in two places.
@@ -195,6 +211,10 @@ try {
     if (shot.edit !== undefined) query.set('edit', shot.edit);
     if (shot.joinstatus) query.set('joinstatus', shot.joinstatus);
     if (shot.members !== undefined) query.set('members', String(shot.members));
+    if (shot.guest) query.set('guest', '1');
+    if (shot.lobbyrace) query.set('lobbyrace', shot.lobbyrace);
+    if (shot.ask) query.set('ask', '1');
+    if (shot.lobbyedit) query.set('lobbyedit', '1');
     if (shot.shape) query.set('shape', shot.shape);
     if (shot.color) query.set('color', shot.color);
     try {

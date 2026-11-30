@@ -76,8 +76,19 @@ export function observeRace(cues: RaceCues, race: Race | null, tick: number, eve
     cues.shown = shown;
     if (shown !== null && shown > 0 && cues.pending !== 'finish') cues.pending = 'beep';
   }
-  if (!event || cues.pending === 'finish') return;
+  if (event) cueRaceEvent(cues, event);
+}
+
+// What observeRace does with an event, for events reported apart from the countdown (a lobby's shown steps).
+export function cueRaceEvent(cues: RaceCues, event: RaceEvent): void {
+  if (cues.pending === 'finish') return;
   cues.pending = event.kind === 'go' ? 'go' : event.kind === 'gate' ? 'checkpoint' : 'finish';
+}
+
+// A lobby's report arrives from the link's timer and messages, which run while the tab is hidden: a cue made then is
+// dropped, never kept to play late when the tab comes back.
+export function cueShownEvent(cues: RaceCues, event: RaceEvent, hidden: boolean): void {
+  if (!hidden) cueRaceEvent(cues, event);
 }
 
 export function takeCue(cues: RaceCues): RaceSoundKind | null {

@@ -33,16 +33,20 @@ export type GameState =
   | { kind: 'garage'; selected: number } // index into GARAGE_ROWS
   | ({ kind: 'createLobby' } & CreateLobbyScreen)
   | ({ kind: 'joinLobby' } & JoinLobbyScreen)
-  // In the lobby's city, driving freely: the host (`code` and `settings` are what other players are told) or a guest
-  // (the host's settings as last built; a change of them goes through the loading state again).
-  | { kind: 'lobby'; role: 'host' | 'guest'; code: string; settings: LobbySettings }
+  // In the lobby's city, driving freely or racing: the host (`code` and `settings` are what other players are told) or a
+  // guest (the host's settings as last built; a change of them goes through the loading state again). The host's
+  // `asking` while Enter waits to end the race, `droppedAt` (ms) when the race ending by itself took the question away,
+  // `settingsScreen` while it changes the settings (the lobby goes on).
+  | { kind: 'lobby'; role: 'host' | 'guest'; code: string; settings: LobbySettings; asking?: boolean; droppedAt?: number; settingsScreen?: CreateLobbyScreen | null }
   | { kind: 'loading'; mode: 'unlimited' } // a new city and route being made for an unlimited race
   | { kind: 'loading'; mode: 'lobby'; draft: LobbyDraft } // the lobby's city being built; a random seed is picked then
   | { kind: 'loading'; mode: 'joinedLobby'; code: string; settings: LobbySettings } // a joined lobby's city, from its host's settings
+  | { kind: 'loading'; mode: 'changedLobby'; code: string; settings: LobbySettings } // the host's lobby city, its settings changed
   | { kind: 'loading'; mode: 'daily'; day: number; route: Route }; // the day's city being built for its route
 
 export type GameStateKind = GameState['kind'];
 export type DailyRaceState = Extract<GameState, { kind: 'race'; mode: 'daily' }>;
+export type LobbyState = Extract<GameState, { kind: 'lobby' }>;
 
 // The results follow the finish once the finish banner has been seen.
 export const RESULTS_AFTER_TICKS = FINISH_SHOWN_TICKS;
@@ -106,6 +110,11 @@ export function loadingJoinedLobby(code: string, settings: LobbySettings): GameS
   return { kind: 'loading', mode: 'joinedLobby', code, settings };
 }
 
+// The host's lobby built again with new settings: the session, its code and members stay.
+export function loadingChangedLobby(code: string, settings: LobbySettings): GameState {
+  return { kind: 'loading', mode: 'changedLobby', code, settings };
+}
+
 // The join screen showing how a join (or the lobby it led to) ended, with its code.
 export function joinLobbyAt(code: string, status: JoinStatus | null): GameState {
   return { kind: 'joinLobby', ...joinLobbyScreen(code, status) };
@@ -121,6 +130,7 @@ export function loaded(state: GameState, route: Route | null): GameState {
   if (state.kind !== 'loading') return state;
   if (state.mode === 'lobby') return menuAt('createLobby'); // a lobby needs no route: hostLobby is its way out of loading
   if (state.mode === 'joinedLobby') return menuAt('joinLobby'); // and guestLobby a joined one's
+  if (state.mode === 'changedLobby') return menuAt('createLobby');
   if (state.mode === 'daily') return route ? preRace(state.day, route) : MENU;
   return route ? race(state.mode, route) : menuAt('unlimited');
 }
@@ -227,7 +237,8 @@ export function pressEscape(state: GameState, canAsk = true): GameState {
       return state.editing ? { ...state, editing: null } : menuAt('createLobby');
     case 'joinLobby': // a join on its way is cancelled
       return menuAt('joinLobby');
-    case 'lobby': // the host's lobby closes, a guest leaves it; no question asked yet
+    case 'lobby': // the host's lobby closes, a guest leaves it; while the host is asked to end the race, only the question goes
+      if (state.asking) return { ...state, asking: false };
       return menuAt(state.role === 'host' ? 'createLobby' : 'joinLobby');
     case 'race':
       if (state.mode === 'unlimited') return menuAt('unlimited');

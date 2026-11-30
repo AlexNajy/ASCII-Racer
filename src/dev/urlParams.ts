@@ -9,6 +9,7 @@ import { MENU_ENTRIES } from '../app/mainMenu.ts';
 import { NICKNAME_MAX, nicknameCharacter } from '../app/settings.ts';
 import { SETTINGS_ROWS } from '../app/settingsMenu.ts';
 import type { Camera } from '../render/camera.ts';
+import { SAMPLE_RACE_KINDS, type SampleRaceKind } from './sampleRace.ts';
 import { CAR_SHAPES, type CarShape } from '../render/models/car.ts';
 import { CAR_COLORS } from '../render/models/palettes.ts';
 
@@ -37,6 +38,10 @@ export interface UrlParams {
   edit: string | null; // with state=settings: the nickname being typed, as if typed so far; with state=createlobby: the seed's digits; with state=joinlobby: the code
   joinStatus: JoinStatus | null; // with state=joinlobby: the status line shown
   members: number | null; // with state=lobby under shot: a made-up lobby of this many players
+  lobbyRace: SampleRaceKind | null; // with state=lobby and tick=: a held lobby race (dev/sampleRace.ts)
+  guest: boolean; // with state=lobby under shot and members= of 2 or more: the player is a guest, the first made-up member hosts
+  ask: boolean; // with lobbyrace=countdown or racing as host: Enter has asked whether to end the race
+  lobbyEdit: boolean; // with state=lobby as host: the settings screen with apply is open (entry= its row)
   shape: CarShape | null; // the car's body shape instead of the stored one
   color: string | null; // the car's colour (a CAR_COLORS id) instead of the stored one
   lobbyDebug: boolean; // lobby=debug: window.lobbyDebug() gives the game state, the lobby session's view and the peer mesh's links and test counts, window.lobbyMeshDebug its test hooks, for headless checks
@@ -112,6 +117,10 @@ export function parseUrlParams(search: string): UrlParams {
   const lobby = query.get('lobby');
   const joinStatus = query.get('joinstatus');
   const members = query.get('members');
+  const lobbyRace = query.get('lobbyrace');
+  const guest = query.get('guest');
+  const ask = query.get('ask');
+  const lobbyEdit = query.get('lobbyedit');
 
   let renderMode: RenderMode | null = null;
   if (mode !== null) {
@@ -172,7 +181,17 @@ export function parseUrlParams(search: string): UrlParams {
 
   const entryNumber = entry === null ? null : number('entry', entry);
   const entries =
-    state === 'results' ? RESULTS_OPTIONS.length : state === 'dailyresults' ? 2 : state === 'settings' ? SETTINGS_ROWS.length : state === 'garage' ? GARAGE_ROWS.length : state === 'createlobby' ? LOBBY_ROWS.length : MENU_ENTRIES.length;
+    state === 'results'
+      ? RESULTS_OPTIONS.length
+      : state === 'dailyresults'
+        ? 2
+        : state === 'settings'
+          ? SETTINGS_ROWS.length
+          : state === 'garage'
+            ? GARAGE_ROWS.length
+            : state === 'createlobby' || (state === 'lobby' && lobbyEdit === '1')
+              ? LOBBY_ROWS.length
+              : MENU_ENTRIES.length;
   if (entryNumber !== null && (!Number.isInteger(entryNumber) || entryNumber < 0 || entryNumber >= entries)) {
     throw new Error(`URL parameter entry: expected a whole number, 0 to ${entries - 1}`);
   }
@@ -194,6 +213,13 @@ export function parseUrlParams(search: string): UrlParams {
   if (membersNumber !== null && (state !== 'lobby' || !Number.isInteger(membersNumber) || membersNumber < 1 || membersNumber > MAX_PLAYERS)) {
     throw new Error(`URL parameter members: needs state=lobby and a whole number, 1 to ${MAX_PLAYERS}`);
   }
+
+  if (lobbyRace !== null && (state !== 'lobby' || tick === null || !SAMPLE_RACE_KINDS.includes(lobbyRace as SampleRaceKind))) {
+    throw new Error(`URL parameter lobbyrace: needs state=lobby, tick= and one of ${SAMPLE_RACE_KINDS.join(', ')}`);
+  }
+  if (guest !== null && (guest !== '1' || state !== 'lobby' || membersNumber === null || membersNumber < 2)) throw new Error('URL parameter guest: only guest=1, with state=lobby and members= of 2 or more');
+  if (ask !== null && (ask !== '1' || guest !== null || (lobbyRace !== 'countdown' && lobbyRace !== 'racing'))) throw new Error('URL parameter ask: only ask=1, with lobbyrace=countdown or racing and not guest');
+  if (lobbyEdit !== null && (lobbyEdit !== '1' || state !== 'lobby' || guest !== null || ask !== null)) throw new Error('URL parameter lobbyedit: only lobbyedit=1, with state=lobby, not guest or ask');
 
   const urlState = state === null ? 'menu' : URL_STATES[state];
   const daily = DAILY_STATES.includes(urlState);
@@ -248,6 +274,10 @@ export function parseUrlParams(search: string): UrlParams {
     edit,
     joinStatus: joinStatus as JoinStatus | null,
     members: membersNumber,
+    lobbyRace: lobbyRace as SampleRaceKind | null,
+    guest: guest === '1',
+    ask: ask === '1',
+    lobbyEdit: lobbyEdit === '1',
     shape: carShape,
     color,
     lobbyDebug: lobby === 'debug',

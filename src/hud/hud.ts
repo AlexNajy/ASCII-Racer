@@ -2,6 +2,7 @@ import { raceTicks, type Race } from '../game/race.ts';
 import { blockRows } from './blockFont.ts';
 import type { Guidance } from './guidance.ts';
 import { drawLobbyPanel, lobbyPanelSize, withoutNames, type LobbyHudValues } from './lobbyHud.ts';
+import { boardLine, boardSize, drawBoard, drawLine, lineSize, type BoardValues } from './lobbyRaceHud.ts';
 import { drawMinimap, fitMinimap, type Minimap, type MinimapCar, type MinimapMarker } from './minimap.ts';
 import {
   ARROW_PANEL_HEIGHT,
@@ -46,6 +47,9 @@ export interface HudValues {
   minimap?: { minimap: Minimap; car: MinimapCar | null; others?: readonly MinimapMarker[] };
   race?: RaceHudValues;
   lobby?: LobbyHudValues; // top left, dropped when it doesn't fit clear of the other elements
+  raceLine?: string | null; // a lobby race's line for the player, under the race elements (or at the top without them)
+  board?: BoardValues | null; // a lobby race's results, top centre, full or compact, before the lobby panel
+  question?: { asked: boolean; texts: QuestionTexts }; // the lobby host's end-race question; the daily's is race.giveUp
 }
 
 export interface RaceHudValues {
@@ -59,6 +63,17 @@ export interface RaceHudValues {
 export const GIVE_UP_TEXT = 'give up? this is your one try   enter: give up   esc: keep driving';
 export const GIVE_UP_SHORT_TEXT = 'give up?  enter: yes  esc: no';
 export const GIVE_UP_MIN_TEXT = 'give up? enter/esc';
+
+// A question asked over a running race, its forms from the longest; `words` must show for it to be asked.
+export interface QuestionTexts {
+  full: string;
+  short: string;
+  min: string;
+  words: string;
+}
+export const GIVE_UP_QUESTION: QuestionTexts = { full: GIVE_UP_TEXT, short: GIVE_UP_SHORT_TEXT, min: GIVE_UP_MIN_TEXT, words: 'give up?' };
+// The lobby host's, while a race counts down or runs.
+export const END_RACE_QUESTION: QuestionTexts = { full: 'end race?  enter: end  esc: keep racing', short: 'end race?  enter: yes  esc: no', min: 'end race? enter/esc', words: 'end race?' };
 const GIVE_UP_COLOR = 0xff7040;
 const GIVE_UP_BACKING_COLUMNS = 2;
 const GIVE_UP_HEIGHT = 3; // a solid row above and below the line
@@ -135,21 +150,18 @@ interface Question {
   over: boolean; // drawn over the other elements, which are hidden while it is asked
 }
 
-// The part of the question that must be seen for it to be asked.
-const GIVE_UP_WORDS = 'give up?';
-
-// Whether the give-up question can be drawn on a grid this size: on one row, its smallest form clipped to the grid
-// as long as the question itself shows.
-export function giveUpShown(columns: number, rows: number): boolean {
-  return columns >= GIVE_UP_WORDS.length && rows >= 1;
+// Whether the question can be drawn on a grid this size: on one row, its smallest form clipped to the grid as long as
+// the question itself shows.
+export function giveUpShown(columns: number, rows: number, texts: QuestionTexts = GIVE_UP_QUESTION): boolean {
+  return columns >= texts.words.length && rows >= 1;
 }
 
 // Where the question goes: the first place free of everything else, from under the banner up to the top; on a
 // grid with no such place the first place it fits over the others; at the last the smallest form on the top row.
-function questionPlace(grid: TextGrid, taken: Rect[]): Question | null {
+function questionPlace(grid: TextGrid, taken: Rect[], texts: QuestionTexts): Question | null {
   const tops = [MARGIN + TIMER_HEIGHT + MARGIN + BANNER_HEIGHT + MARGIN, MARGIN + TIMER_HEIGHT + MARGIN, MARGIN];
   for (const over of [false, true]) {
-    for (const text of over ? [GIVE_UP_TEXT, GIVE_UP_SHORT_TEXT, GIVE_UP_MIN_TEXT] : [GIVE_UP_TEXT, GIVE_UP_SHORT_TEXT]) {
+    for (const text of over ? [texts.full, texts.short, texts.min] : [texts.full, texts.short]) {
       const width = text.length + 2 * GIVE_UP_BACKING_COLUMNS;
       for (const top of tops) {
         const rect = { left: Math.floor((grid.columns - width) / 2), top, width, height: GIVE_UP_HEIGHT };
@@ -159,8 +171,8 @@ function questionPlace(grid: TextGrid, taken: Rect[]): Question | null {
       }
     }
   }
-  if (!giveUpShown(grid.columns, grid.rows)) return null;
-  const line = GIVE_UP_MIN_TEXT.slice(0, grid.columns);
+  if (!giveUpShown(grid.columns, grid.rows, texts)) return null;
+  const line = texts.min.slice(0, grid.columns);
   const rect = { left: Math.floor((grid.columns - line.length) / 2), top: 0, width: line.length, height: 1 };
   return { rect, line, over: true };
 }
@@ -187,7 +199,7 @@ function blankExcept(grid: TextGrid, rect: Rect, kept: Rect): void {
 
 // True when the give-up question is on the grid after this call. `placed`, when given, gets the rectangle of every
 // element placed (the speedometer's too while it has no car), for what is drawn over the scene around them.
-export function drawHud(grid: TextGrid, { speed, topSpeed, minimap, race, lobby }: HudValues, placed?: Rect[]): boolean {
+export function drawHud(grid: TextGrid, { speed, topSpeed, minimap, race, lobby, raceLine, board, question: lobbyQuestion }: HudValues, placed?: Rect[]): boolean {
   const left = grid.columns - MARGIN - PANEL_WIDTH;
   const top = grid.rows - MARGIN - PANEL_HEIGHT;
   const elements: Element[] = [];
@@ -209,6 +221,30 @@ export function drawHud(grid: TextGrid, { speed, topSpeed, minimap, race, lobby 
       }
     }
     if (race) elements.push(...raceElements(grid, race, elements.map(({ rect }) => rect)));
+    // A line goes in the first free row from the top: under the timer, then under the banner.
+    const placeLine = (text: string): boolean => {
+      const size = lineSize(text);
+      for (const top of [MARGIN, MARGIN + TIMER_HEIGHT + MARGIN, MARGIN + TIMER_HEIGHT + MARGIN + BANNER_HEIGHT + MARGIN]) {
+        const rect = { left: Math.floor((grid.columns - size.width) / 2), top, ...size };
+        if (!inside(grid, rect) || !elements.every((other) => apart(rect, other.rect))) continue;
+        elements.push({ rect, draw: () => drawLine(grid, rect.left, rect.top, text) });
+        return true;
+      }
+      return false;
+    };
+    if (raceLine) placeLine(raceLine);
+    // Full, else compact, else one line, else none.
+    let boardPlaced = false;
+    for (const compact of board ? [false, true] : []) {
+      const size = boardSize(board!, compact);
+      const rect = { left: Math.floor((grid.columns - size.width) / 2), top: MARGIN, ...size };
+      if (!inside(grid, rect) || !elements.every((other) => apart(rect, other.rect))) continue;
+      elements.push({ rect, draw: () => drawBoard(grid, rect.left, rect.top, board!, compact) });
+      boardPlaced = true;
+      break;
+    }
+    const line = board && !boardPlaced ? boardLine(board.rows) : null;
+    if (line) placeLine(line);
     // With the names if they fit, else without.
     for (const values of lobby ? [lobby, withoutNames(lobby)] : []) {
       const rect = { left: MARGIN, top: MARGIN, ...lobbyPanelSize(values) };
@@ -217,9 +253,10 @@ export function drawHud(grid: TextGrid, { speed, topSpeed, minimap, race, lobby 
       break;
     }
   }
-  if (placed) placed.push(...elements.map(({ rect }) => rect));
-  const question = race?.giveUp === undefined ? null : questionPlace(grid, elements.map(({ rect }) => rect));
-  const asked = race?.giveUp === true;
+  const asking = lobbyQuestion ?? (race?.giveUp === undefined ? undefined : { asked: race.giveUp, texts: GIVE_UP_QUESTION });
+  const question = asking ? questionPlace(grid, elements.map(({ rect }) => rect), asking.texts) : null;
+  if (placed) placed.push(...elements.map(({ rect }) => rect), ...(question ? [question.rect] : []));
+  const asked = asking?.asked === true;
   for (const element of elements) {
     if (question?.over && asked && overlaps(element.rect, question.rect)) blankExcept(grid, element.rect, question.rect);
     else element.draw();
