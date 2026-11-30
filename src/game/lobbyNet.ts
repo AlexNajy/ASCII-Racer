@@ -82,6 +82,8 @@ export const TARGET_MARGIN = 2;
 export const LEAD_SLACK = 2;
 export const LEAD_WINDOW = TICKS_PER_SECOND;
 export const LEAD_SETTLE = TICKS_PER_SECOND / 2; // margins right after a change still show the old lead
+const PERSISTENT_LATE_WINDOWS = 2;
+const ACQUIRE_TICKS = 8;
 const NO_MARGIN = -128; // the host has no input from this guest yet
 const INPUT_RING = 256;
 export const MAX_INPUT_AHEAD = 180; // ticks past the next frame the host takes inputs for
@@ -1118,6 +1120,12 @@ export class LobbyGuest {
   private playoutError = 0;
   private lead = START_LEAD;
   private leadAcquired = false;
+  // The newest tick given an input when the lead last changed or a snapshot moved the base: a margin about inputs up to
+  // it (the host's newest input tick, margin + the packet's newest frame) still shows the old lead, however long the
+  // round trip.
+  private leadFrom = -1;
+  private lateWindows = 0; // windows in a row whose smallest margin was under the target
+  private acquireUntil = -1; // local tick the lead is taken at, from the margins since the first after leadFrom
   private settleUntil = 0;
   private windowStart = 0;
   private minMargin = Infinity;
@@ -1294,7 +1302,7 @@ export class LobbyGuest {
     const newest = frames[frames.length - 1]!.tick;
     if (margin !== null && newest > this.marginTick) {
       this.marginTick = newest;
-      this.margin(margin);
+      this.margin(margin, newest);
     }
   }
 
@@ -1322,6 +1330,7 @@ export class LobbyGuest {
       return;
     }
     if (lobbyStateFits(this.world, state) !== null) return void this.stats.badPackets++;
+    const first = !this.everSynced;
     restoreLobbyState(this.world, state);
     for (let slot = 0; slot < MAX_PLAYERS; slot++) {
       if (this.slots[slot] !== slots[slot]) this.deps.rosterChanged?.(slot);
@@ -1334,6 +1343,15 @@ export class LobbyGuest {
     this.playoutError = 0;
     this.lastUseful = this.localTicks;
     this.disturbed = true;
+    // The base is the snapshot's tick now: margins about inputs given before say nothing. Before the first, inputs were
+    // aimed from the newest frame seen, so the lead is taken afresh from margins about inputs given from it; a lead
+    // still being taken starts again from those too.
+    this.leadFrom = this.inputTick;
+    this.minMargin = Infinity;
+    if (first || !this.leadAcquired) {
+      this.leadAcquired = false;
+      this.acquireUntil = -1;
+    }
     this.stats.snapshotsApplied++;
     this.lastCodes.fill(NO_INPUT_CODE);
     this.pending = null;
@@ -1660,22 +1678,37 @@ export class LobbyGuest {
 
   private setLead(lead: number): void {
     this.lead = this.stats.lead = Math.max(MIN_LEAD, Math.min(MAX_LEAD, Math.round(lead)));
+    this.leadFrom = this.inputTick;
     this.settleUntil = this.localTicks + LEAD_SETTLE;
     this.windowStart = this.localTicks;
     this.minMargin = Infinity;
     this.disturbed = false;
   }
 
-  private margin(margin: number): void {
+  private margin(margin: number, newest: number): void {
+    if (margin + newest <= this.leadFrom) return;
     if (!this.leadAcquired) {
-      this.leadAcquired = true;
-      return this.setLead(this.lead - margin + TARGET_MARGIN);
+      // Taken from the smallest margin over ACQUIRE_TICKS from the first, so a slow page's bursts count.
+      if (this.acquireUntil < 0) this.acquireUntil = this.localTicks + ACQUIRE_TICKS;
+      this.minMargin = Math.min(this.minMargin, margin);
+      return;
     }
     if (this.localTicks < this.settleUntil) return;
     this.minMargin = Math.min(this.minMargin, margin);
   }
 
   private adjustLead(): void {
+    if (!this.leadAcquired) {
+      if (this.acquireUntil < 0 || this.localTicks < this.acquireUntil) return;
+      const min = this.minMargin;
+      // Never from no margin at all (it would take the lead to MIN_LEAD).
+      if (min === Infinity) return void (this.acquireUntil = -1);
+      this.leadAcquired = true;
+      this.acquireUntil = -1;
+      // Margins right after a join swing widely: the first window late after it raises the lead even if disturbed.
+      this.lateWindows = PERSISTENT_LATE_WINDOWS - 1;
+      return this.setLead(this.lead - min + TARGET_MARGIN);
+    }
     if (this.localTicks < this.settleUntil) {
       this.windowStart = this.localTicks;
       return;
@@ -1687,7 +1720,9 @@ export class LobbyGuest {
     this.minMargin = Infinity;
     this.disturbed = false;
     if (min === Infinity) return;
-    if (min < TARGET_MARGIN && !disturbed) this.setLead(this.lead + TARGET_MARGIN - min);
+    this.lateWindows = min < TARGET_MARGIN ? this.lateWindows + 1 : 0;
+    // A window the guest disturbed itself says nothing alone; late in the one before too, the lateness is its pace.
+    if (min < TARGET_MARGIN && (!disturbed || this.lateWindows >= PERSISTENT_LATE_WINDOWS)) this.setLead(this.lead + TARGET_MARGIN - min);
     else if (min > TARGET_MARGIN + LEAD_SLACK) this.setLead(this.lead - Math.max(1, Math.floor((min - TARGET_MARGIN) / 2)));
   }
 }

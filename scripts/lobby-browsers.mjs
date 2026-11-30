@@ -18,6 +18,9 @@ if (!URL || !KEY) throw new Error('SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY are
 const WAIT_MS = 30_000; // any one condition
 const PLAYERS = 3;
 const PACKETS = 20;
+// Cheap to draw, as nothing here reads pixels: half the device pixels and no city meshes (nocity=1). Three pages on 1.5
+// CPUs under software WebGL, as slow as CI: about 3 frames a second each without these, 30 with them.
+const PIXEL_RATIO = 0.5;
 const MOVED_M = 5; // 2.8 s of throttle from standing drives about 40 m; with no input a car stays where it stood
 
 const site = mkdtempSync(join(tmpdir(), 'lobby-browsers-'));
@@ -73,15 +76,22 @@ function countConnections() {
 }
 
 async function player(nickname) {
-  const context = await browser.newContext({ viewport: { width: 480, height: 300 } });
+  const context = await browser.newContext({ viewport: { width: 480, height: 300 }, deviceScaleFactor: PIXEL_RATIO });
   await context.addInitScript((name) => localStorage.setItem('ascii-racer-settings', JSON.stringify({ version: 1, nickname: name })), nickname);
   await context.addInitScript(countConnections);
   const page = await context.newPage();
   const errors = [];
   pages.push({ nickname, page, errors });
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto(`${origin}/?lobby=debug`);
-  await until(page, `${nickname} on the menu`, () => window.lobbyDebug?.().state.kind === 'menu');
+  await page.goto(`${origin}/?lobby=debug&nocity=1`);
+  // lobbyDebug can be there before the world it reads on a slow page.
+  await until(page, `${nickname} on the menu`, () => {
+    try {
+      return window.lobbyDebug?.().state.kind === 'menu';
+    } catch {
+      return false;
+    }
+  });
   return { page, errors };
 }
 
@@ -121,6 +131,19 @@ async function until(page, what, condition, arg) {
   } catch (error) {
     throw new Error(`waiting for ${what}: ${error.message}`);
   }
+}
+// Frames drawn over a second and the round trip of every link, as the page measures them.
+function pace() {
+  return new Promise((resolve) => {
+    let frames = 0;
+    const start = performance.now();
+    const frame = () => {
+      frames++;
+      if (performance.now() - start < 1000) requestAnimationFrame(frame);
+      else resolve({ fps: (frames * 1000) / (performance.now() - start), rtt: Object.values(window.lobbyDebug().mesh.peers ?? {}).map((link) => Math.round(link.rtt ?? -1)) });
+    };
+    requestAnimationFrame(frame);
+  });
 }
 const press = async (page, ...keys) => {
   for (const key of keys) await page.keyboard.press(key);
@@ -179,6 +202,10 @@ test('a host and two guests get a link each way to the host that carries bytes, 
     const car = await ownCar(page);
     const moved = Math.hypot(car.x - standing[i].x, car.z - standing[i].z);
     assert.ok(moved > MOVED_M, `player ${i}'s own car follows its keys: ${moved.toFixed(2)} m from where it stood, ${car.speed.toFixed(2)} m/s now`);
+  }
+  for (const { nickname, page } of pages) {
+    const { fps, rtt } = await page.evaluate(pace);
+    console.log(`${nickname}: ${fps.toFixed(1)} frames a second, round trips ${rtt.join(', ')} ms`);
   }
   const ticks = await Promise.all(players.map(({ page }) => page.evaluate(() => window.lobbyDebug().net.tick)));
   const at = Math.min(...ticks) - 1;

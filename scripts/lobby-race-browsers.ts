@@ -32,10 +32,11 @@ const RACE_MS = 240_000; // driving a short route to the finish
 const DRIVE_POLL_MS = 15;
 const FREE_FORWARD_MS = 5_000; // throttle reaches 3 m/s in well under a second when nothing is in the way
 const KEY_STEER_THRESHOLD = 0.5; // as the driver's keyboard mode
-// Cheap to draw, as nothing here reads pixels: half the device pixels for about the same text grid (133 x 50 cells at
-// 800 x 500, 133 x 45 at full pixels) and no city meshes (nocity=1; cars, gates and the text layer still drawn). Under
-// software WebGL (CI) three pages drew 7-10 frames a second each without these, 60 with them.
-const PIXEL_RATIO = 0.5;
+// Cheap to draw, as nothing here reads pixels: a third of the device pixels for about the same text grid (136 x 42
+// cells at 800 x 500, 133 x 45 at full pixels; the race HUD, board, question and panel all fit) and no city meshes
+// (nocity=1; cars, gates and the text layer still drawn). Three pages on 1.5 CPUs under software WebGL, as slow as CI:
+// about 3 frames a second each without these, 30 with them.
+const PIXEL_RATIO = 0.34;
 
 const site = mkdtempSync(join(tmpdir(), 'lobby-race-browsers-'));
 let server: Server | undefined;
@@ -122,6 +123,19 @@ async function until(page: Page, what: string, condition: (arg: any) => unknown,
     throw new Error(`waiting for ${what}: ${(error as Error).message}`);
   }
 }
+// Frames drawn over a second and the round trip of every link, as the page measures them.
+function pace(): Promise<{ fps: number; rtt: number[] }> {
+  return new Promise((resolve) => {
+    let frames = 0;
+    const start = performance.now();
+    const frame = () => {
+      frames++;
+      if (performance.now() - start < 1000) requestAnimationFrame(frame);
+      else resolve({ fps: (frames * 1000) / (performance.now() - start), rtt: Object.values((window as any).lobbyDebug().mesh.peers ?? {}).map((link: any) => Math.round(link.rtt ?? -1)) });
+    };
+    requestAnimationFrame(frame);
+  });
+}
 const press = async (page: Page, ...keys: string[]) => {
   for (const key of keys) await page.keyboard.press(key);
 };
@@ -135,7 +149,14 @@ async function player(nickname: string): Promise<Player> {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`${origin}/?lobby=debug&audio=debug&nocity=1`);
-  await until(page, `${nickname} on the menu`, () => (window as any).lobbyDebug?.().state.kind === 'menu');
+  // lobbyDebug can be there before the world it reads on a slow page.
+  await until(page, `${nickname} on the menu`, () => {
+    try {
+      return (window as any).lobbyDebug?.().state.kind === 'menu';
+    } catch {
+      return false;
+    }
+  });
   const joined = { nickname, page, errors };
   players.push(joined);
   return joined;
@@ -364,9 +385,10 @@ test('a host and two guests race through real keys: start, gates, finish, board,
   await countdownOnEveryPage(-1);
   await sameStates('racing in the new city');
 
-  // The host's link started at the new world's tick 0 and counts a frame-loop pump per drawn frame.
-  const { pumps, tick } = (await debug(host)).net;
-  console.log(`host: ${((pumps.frame * 60) / tick).toFixed(1)} frames a second in the new city`);
+  for (const { nickname, page } of players) {
+    const { fps, rtt } = await page.evaluate(pace);
+    console.log(`${nickname}: ${fps.toFixed(1)} frames a second, round trips ${rtt.join(', ')} ms`);
+  }
   for (const { nickname, page } of players.slice(1)) {
     const { stats } = (await debug(page)).net;
     console.log(`${nickname} since the new city: rewinds ${stats.rewinds} (race ${stats.rewindReasons.race}), most steps a call ${stats.maxStepsPerPump}, horizon max ${stats.maxHorizon}, own inputs substituted ${stats.ownSubstituted} of ${stats.ownInputs}`);

@@ -27,6 +27,8 @@ import {
   LobbyHost,
   MAX_CONTROL_MESSAGE_BYTES,
   START_LEAD,
+  MAX_LEAD,
+  MIN_LEAD,
   MIN_RACE_START_GAP,
   RACE_LEAD,
   ROUTE_BURST,
@@ -78,7 +80,16 @@ const PERFECT: LinkConfig = { delay: 0, jitter: 0, loss: 0, reorder: 0, duplicat
 const RTO_MS = 200;
 const HIDDEN_TIMER_MS = 1000;
 const SLOW_FRAME_MS = 110; // a page drawing 9 frames a second (three pages under software WebGL in CI), 55 to 165 ms apart
+const LANDING_WATCH_MS = 6_000;
+// Ticks after a guest's car appears (or its resync's snapshot is taken) by which every input it gives lands: the
+// join's own first frames and one round trip to learn the lead, more on a slow page.
+const LANDS_WITHIN = { near: 12, far: 75, busy: 180 };
+const MOST_SUBSTITUTED = { near: 6, far: 70, busy: 20, hitching: 30 }; // of them, over LANDING_WATCH_MS
+const HITCH_MS = 70;
+const HITCH_EVERY_MS = 500;
 const SLOW_LATE_SHARE = 0.01; // of a slow guest's inputs substituted by the host once its lead has settled
+const CI_FRAME_MS = 350; // 2.8 frames a second, as CI's pages drew (175 to 525 ms apart)
+const CI_LATE_SHARE = 0.12;
 const REORDER_MS = 40;
 
 interface Event {
@@ -790,6 +801,49 @@ function perfectLobby(guests: number, link: LinkConfig, seconds: number, seed = 
 }
 
 describe('lobby net: a host and its guests', { timeout: 120_000 }, () => {
+  // The join as real browsers had it at 60 frames a second: a page that hitches now and then (here 70 ms every half
+  // second) disturbs almost every window. Before the fix the lead taken at the join was too low (4 here, 2 in the
+  // browser) and disturbed windows could not raise it: 151 of the first 360 inputs substituted, the last at the end of
+  // the watch (in the browser 183 of 188).
+  it('a just-joined guest on a 60 frames a second page that hitches lands its inputs', () => {
+    const sim = new Sim(14);
+    sim.addHost();
+    sim.run(1_000);
+    const guest = sim.addGuest(1, { ...PERFECT, delay: 10, jitter: 10 });
+    guest.frameJitter = 8;
+    const hitch = () => {
+      sim.stall(guest, HITCH_MS);
+      sim.at(sim.time + HITCH_EVERY_MS, hitch);
+    };
+    sim.at(sim.time + 100, hitch);
+    const joined = landing(sim, guest, () => guest.carAt !== null);
+    console.log(`hitching page: ${joined.substituted} substituted, the last ${joined.last} ticks after the car, lowest lead ${joined.lowestLead}`);
+    expect(joined.substituted).toBeLessThanOrEqual(MOST_SUBSTITUTED.hitching);
+  });
+
+  // A resync's snapshot landing while the lead is still being taken (within ACQUIRE_TICKS of the first fresh margin)
+  // once left no margin to take it from: the lead went to MIN_LEAD and stayed there. Found by searching link drops
+  // right after the join; two that hit it, a 60 frames a second page and a 3 frames a second one.
+  for (const [frame, after, down] of [[TICK_MS, 50, 150], [CI_FRAME_MS, 0, 600]] as const) {
+    it(`a snapshot while the lead is being taken starts taking it again (${Math.round(1000 / frame)} frames a second)`, () => {
+      const sim = new Sim(13);
+      sim.addHost();
+      sim.run(1_000);
+      const guest = sim.addGuest(1, { ...PERFECT, delay: 20, jitter: 4 });
+      if (frame !== TICK_MS) {
+        guest.busy = true;
+        guest.frameMs = frame;
+        guest.frameJitter = frame / 4;
+      }
+      while (guestNet(guest).stats.snapshotsApplied === 0) sim.run(5);
+      sim.run(after);
+      sim.linkDown(guest, down);
+      const landed = landing(sim, guest, () => guestNet(guest).stats.snapshotsApplied === 2);
+      console.log(`${Math.round(1000 / frame)} frames a second: lowest lead ${landed.lowestLead}, ${landed.substituted} substituted after the second snapshot, the last ${landed.last} ticks after it`);
+      expect(landed.lowestLead).toBeGreaterThan(MIN_LEAD);
+    });
+  }
+
   it('on a clean network: every state equal, no resync, every input in its frame', () => {
     const sim = new Sim(1);
     sim.addHost();
@@ -839,6 +893,89 @@ describe('lobby net: a host and its guests', { timeout: 120_000 }, () => {
     sim.run(5_000);
     expect(sim.mismatches()).toEqual([]);
     expect(hostStats(sim).resyncsServed).toBe(0);
+  });
+
+  // A guest's own inputs from the moment its car appears (or a resync's snapshot is taken): steering that flips every
+  // tick, so any input the host substituted shows. Gives the ticks from then to the last substituted one within
+  // LANDING_WATCH_MS, and how many there were.
+  function landing(sim: Sim, guest: Client, from: () => boolean): { last: number; substituted: number; lowestLead: number } {
+    guest.script = (ms) => code({ throttle: 1, steer: Math.floor(ms / TICK_MS) % 2 ? 1 : -1 });
+    while (!from()) sim.run(10);
+    const start = sim.time;
+    const base = guestNet(guest).stats.ownSubstituted;
+    let seen = base;
+    let last = 0;
+    let lowestLead = guestNet(guest).stats.lead;
+    while (sim.time - start < LANDING_WATCH_MS) {
+      sim.run(10);
+      lowestLead = Math.min(lowestLead, guestNet(guest).stats.lead);
+      const now = guestNet(guest).stats.ownSubstituted;
+      if (now > seen) last = Math.round((sim.time - start) / TICK_MS);
+      seen = now;
+    }
+    expect(sim.mismatches()).toEqual([]);
+    return { last, substituted: seen - base, lowestLead };
+  }
+
+  // Before the fix the lead was taken from the first margin, about inputs aimed from the newest frame seen before the
+  // join's snapshot moved the base back, and the windows after the snapshot were disturbed, so it could not rise: on a
+  // slow page a just-joined guest's inputs were substituted for 2.5 to 3 s, in real browsers at 60 frames a second
+  // almost all of them (a lead of 2).
+  const JOINS: [string, LinkConfig, boolean, keyof typeof LANDS_WITHIN][] = [
+    ['0 ms one way', PERFECT, false, 'near'],
+    ['80 ms', { ...PERFECT, delay: 80, jitter: 8 }, false, 'near'],
+    ['250 ms', { ...PERFECT, delay: 250, jitter: 25 }, false, 'far'],
+    ['20 ms on a busy page', { ...PERFECT, delay: 20, jitter: 4 }, true, 'busy'],
+  ];
+  for (const [name, link, busy, kind] of JOINS) {
+    const within = LANDS_WITHIN[kind];
+    const most = MOST_SUBSTITUTED[kind];
+    it(`a guest that has just joined lands its inputs within ${within} ticks of its car appearing (${name}), and again after a resync`, () => {
+      const sim = new Sim(11);
+      sim.addHost();
+      sim.run(2_000);
+      const guest = sim.addGuest(1, link);
+      guest.frameJitter = 12;
+      if (busy) {
+        guest.busy = true;
+        guest.frameMs = SLOW_FRAME_MS;
+        guest.frameJitter = SLOW_FRAME_MS;
+      }
+      const joined = landing(sim, guest, () => guest.carAt !== null);
+      console.log(`${name}: joined, last substituted ${joined.last} ticks after the car, ${joined.substituted} in all`);
+      expect(joined.last).toBeLessThanOrEqual(within);
+      expect(joined.substituted).toBeLessThanOrEqual(most);
+      const snapshots = guestNet(guest).stats.snapshotsApplied;
+      sim.linkDown(guest, 1_000);
+      const resynced = landing(sim, guest, () => guestNet(guest).stats.snapshotsApplied > snapshots);
+      console.log(`${name}: resynced, last substituted ${resynced.last} ticks after the snapshot, ${resynced.substituted} in all`);
+      expect(guestNet(guest).stats.resyncRequests).toBeGreaterThan(0);
+      expect(resynced.last).toBeLessThanOrEqual(within);
+      expect(resynced.substituted).toBeLessThanOrEqual(most);
+    });
+  }
+
+  it('pages at 3 frames a second (CI under software WebGL, round trips about a second): most inputs still land', () => {
+    const sim = new Sim(12);
+    const host = sim.addHost();
+    sim.run(1_000);
+    const guests = [1, 2].map((i) => sim.addGuest(i, { ...PERFECT, delay: 20, jitter: 4 }));
+    for (const client of [host, ...guests]) {
+      client.busy = true;
+      client.frameMs = CI_FRAME_MS;
+      client.frameJitter = CI_FRAME_MS;
+    }
+    sim.run(5_000);
+    const before = guests.map((g) => ({ ...guestNet(g).stats }));
+    sim.run(25_000);
+    expect(sim.mismatches()).toEqual([]);
+    for (const [i, g] of guests.entries()) {
+      const { stats } = guestNet(g);
+      const inputs = stats.ownInputs - before[i]!.ownInputs;
+      console.log(`3 frames a second: guest ${i + 1} ${stats.ownSubstituted - before[i]!.ownSubstituted} of ${inputs} substituted, lead ${stats.lead}`);
+      expect(stats.ownSubstituted - before[i]!.ownSubstituted).toBeLessThanOrEqual(inputs * CI_LATE_SHARE);
+      expect(stats.lead).toBeLessThan(MAX_LEAD);
+    }
   });
 
   // Before the fix a slow page's every call counted as a stall of its own (more than 3 ticks due) and a slow host's
