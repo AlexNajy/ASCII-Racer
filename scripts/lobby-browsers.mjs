@@ -18,6 +18,7 @@ if (!URL || !KEY) throw new Error('SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY are
 const WAIT_MS = 30_000; // any one condition
 const PLAYERS = 3;
 const PACKETS = 20;
+const MOVED_M = 5; // 2.8 s of throttle from standing drives about 40 m; with no input a car stays where it stood
 
 const site = mkdtempSync(join(tmpdir(), 'lobby-browsers-'));
 let server;
@@ -76,29 +77,49 @@ async function player(nickname) {
   await context.addInitScript((name) => localStorage.setItem('ascii-racer-settings', JSON.stringify({ version: 1, nickname: name })), nickname);
   await context.addInitScript(countConnections);
   const page = await context.newPage();
-  pages.push({ nickname, page });
   const errors = [];
+  pages.push({ nickname, page, errors });
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`${origin}/?lobby=debug`);
   await until(page, `${nickname} on the menu`, () => window.lobbyDebug?.().state.kind === 'menu');
   return { page, errors };
 }
 
-// A timeout says what was awaited and what every page's lobby and mesh looked like.
+// What every page's lobby, mesh and simulation looked like, and the page errors so far.
+async function pageStates() {
+  const states = await Promise.all(
+    pages.map(async ({ nickname, page, errors }) => {
+      const state = await page.evaluate(() => {
+        const debug = window.lobbyDebug?.();
+        const net = debug?.net;
+        return debug && {
+          state: debug.state.kind,
+          status: debug.view?.status,
+          mesh: debug.mesh,
+          net: net && { role: net.role, tick: net.tick, shownTick: net.shownTick, status: net.status, slot: net.ownSlot, slots: net.slots, hostLink: net.hostLink, race: net.race?.phase ?? null, cars: net.cars, pumps: net.pumps, stats: net.stats },
+          connections: window.connectionCount?.(),
+        };
+      }).catch((reason) => String(reason));
+      return `${nickname}: ${JSON.stringify(state)}\n${nickname} page errors: ${JSON.stringify(errors)}`;
+    }),
+  );
+  return states.join('\n');
+}
+
+// Any failure says what every page looked like at that moment.
+async function explained(body) {
+  try {
+    await body();
+  } catch (error) {
+    throw new Error(`${error.message}\n${await pageStates()}`, { cause: error });
+  }
+}
+
 async function until(page, what, condition, arg) {
   try {
     await page.waitForFunction(condition, arg, { timeout: WAIT_MS, polling: 50 });
   } catch (error) {
-    const states = await Promise.all(
-      pages.map(async ({ nickname, page }) => {
-        const state = await page.evaluate(() => {
-          const debug = window.lobbyDebug?.();
-          return debug && { state: debug.state.kind, status: debug.view?.status, mesh: debug.mesh, net: debug.net && { tick: debug.net.tick, status: debug.net.status, slot: debug.net.ownSlot, hostLink: debug.net.hostLink }, connections: window.connectionCount?.() };
-        }).catch((reason) => String(reason));
-        return `${nickname}: ${JSON.stringify(state)}`;
-      }),
-    );
-    throw new Error(`waiting for ${what}: ${error.message}\n${states.join('\n')}`);
+    throw new Error(`waiting for ${what}: ${error.message}`);
   }
 }
 const press = async (page, ...keys) => {
@@ -106,7 +127,7 @@ const press = async (page, ...keys) => {
 };
 const debug = (page) => page.evaluate(() => window.lobbyDebug());
 
-test('a host and two guests get a link each way to the host that carries bytes, drive the same simulation, and the host leaving closes them all', async () => {
+test('a host and two guests get a link each way to the host that carries bytes, drive the same simulation, and the host leaving closes them all', () => explained(async () => {
   const players = [await player('Hosty')];
   const host = players[0].page;
   await press(host, 'ArrowDown', 'ArrowDown', 'ArrowDown', 'Enter', 'ArrowUp', 'Enter');
@@ -137,6 +158,11 @@ test('a host and two guests get a link each way to the host that carries bytes, 
     return net && (net.role === 'host' || (net.status === 'running' && net.ownSlot >= 0));
   };
   for (const [i, { page }] of players.entries()) await until(page, `player ${i} driving its car`, driving);
+  const ownCar = (page) => page.evaluate(() => {
+    const net = window.lobbyDebug().net;
+    return net.cars[net.ownSlot];
+  });
+  const standing = await Promise.all(players.map(({ page }) => ownCar(page)));
   const combos = [['KeyW'], ['KeyW', 'KeyA'], ['KeyW', 'KeyD'], ['KeyW', 'Space', 'KeyA']];
   for (let round = 0; round < combos.length; round++) {
     await Promise.all(players.map(async ({ page }, i) => {
@@ -147,12 +173,12 @@ test('a host and two guests get a link each way to the host that carries bytes, 
       for (const key of combos[(round + i) % combos.length]) await page.keyboard.up(key);
     }));
   }
+  // Distance from where it stood, not the speed at the end: the city is random and a car steered blind can end
+  // pressed against a building, standing, after driving tens of metres.
   for (const [i, { page }] of players.entries()) {
-    const moved = await page.evaluate(() => {
-      const net = window.lobbyDebug().net;
-      return net.cars[net.ownSlot].speed;
-    });
-    assert.ok(moved > 1, `player ${i}'s own car follows its keys: ${moved} m/s`);
+    const car = await ownCar(page);
+    const moved = Math.hypot(car.x - standing[i].x, car.z - standing[i].z);
+    assert.ok(moved > MOVED_M, `player ${i}'s own car follows its keys: ${moved.toFixed(2)} m from where it stood, ${car.speed.toFixed(2)} m/s now`);
   }
   const ticks = await Promise.all(players.map(({ page }) => page.evaluate(() => window.lobbyDebug().net.tick)));
   const at = Math.min(...ticks) - 1;
@@ -193,4 +219,4 @@ test('a host and two guests get a link each way to the host that carries bytes, 
     assert.ok(created >= links && created <= 2 * links, `connections created: ${created}`);
   }
   for (const { errors } of players) assert.deepEqual(errors, []);
-});
+}));

@@ -42,6 +42,7 @@ export interface UrlParams {
   guest: boolean; // with state=lobby under shot and members= of 2 or more: the player is a guest, the first made-up member hosts
   ask: boolean; // with lobbyrace=countdown or racing as host: Enter has asked whether to end the race
   lobbyEdit: boolean; // with state=lobby as host: the settings screen with apply is open (entry= its row)
+  noCity: boolean; // nocity=1: the city's meshes aren't drawn (drawing only: headless tests on software WebGL)
   shape: CarShape | null; // the car's body shape instead of the stored one
   color: string | null; // the car's colour (a CAR_COLORS id) instead of the stored one
   lobbyDebug: boolean; // lobby=debug: window.lobbyDebug() gives the game state, the lobby session's view and the peer mesh's links and test counts, window.lobbyMeshDebug its test hooks, for headless checks
@@ -121,6 +122,7 @@ export function parseUrlParams(search: string): UrlParams {
   const guest = query.get('guest');
   const ask = query.get('ask');
   const lobbyEdit = query.get('lobbyedit');
+  const noCity = query.get('nocity');
 
   let renderMode: RenderMode | null = null;
   if (mode !== null) {
@@ -220,6 +222,7 @@ export function parseUrlParams(search: string): UrlParams {
   if (guest !== null && (guest !== '1' || state !== 'lobby' || membersNumber === null || membersNumber < 2)) throw new Error('URL parameter guest: only guest=1, with state=lobby and members= of 2 or more');
   if (ask !== null && (ask !== '1' || guest !== null || (lobbyRace !== 'countdown' && lobbyRace !== 'racing'))) throw new Error('URL parameter ask: only ask=1, with lobbyrace=countdown or racing and not guest');
   if (lobbyEdit !== null && (lobbyEdit !== '1' || state !== 'lobby' || guest !== null || ask !== null)) throw new Error('URL parameter lobbyedit: only lobbyedit=1, with state=lobby, not guest or ask');
+  if (noCity !== null && noCity !== '1') throw new Error('URL parameter nocity: only nocity=1');
 
   const urlState = state === null ? 'menu' : URL_STATES[state];
   const daily = DAILY_STATES.includes(urlState);
@@ -278,6 +281,7 @@ export function parseUrlParams(search: string): UrlParams {
     guest: guest === '1',
     ask: ask === '1',
     lobbyEdit: lobbyEdit === '1',
+    noCity: noCity === '1',
     shape: carShape,
     color,
     lobbyDebug: lobby === 'debug',

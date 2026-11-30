@@ -2013,7 +2013,7 @@ function frame(timeMs: number) {
     draw(garageFloorMesh, gl!.TRIANGLES, view);
     draw(playerCar, gl!.TRIANGLES, view, rotationY(garageHeading(world.tick + clock.leftover / TICK_SECONDS)));
   } else if (sceneShown) {
-    for (const mesh of cityMeshes) draw(mesh, gl!.TRIANGLES, view);
+    if (!urlParams.noCity) for (const mesh of cityMeshes) draw(mesh, gl!.TRIANGLES, view);
     if (gateMesh) draw(gateMesh, gl!.TRIANGLES, view);
   }
   if (carShown) draw(playerCar, gl!.TRIANGLES, view, multiply(translation(drawnCar.x, 0, drawnCar.z), rotationY(drawnCar.heading)));

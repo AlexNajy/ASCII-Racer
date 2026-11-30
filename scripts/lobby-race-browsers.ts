@@ -30,7 +30,12 @@ const KEY = env('SUPABASE_PUBLISHABLE_KEY');
 const WAIT_MS = 30_000; // any one condition
 const RACE_MS = 240_000; // driving a short route to the finish
 const DRIVE_POLL_MS = 15;
+const FREE_FORWARD_MS = 5_000; // throttle reaches 3 m/s in well under a second when nothing is in the way
 const KEY_STEER_THRESHOLD = 0.5; // as the driver's keyboard mode
+// Cheap to draw, as nothing here reads pixels: half the device pixels for about the same text grid (133 x 50 cells at
+// 800 x 500, 133 x 45 at full pixels) and no city meshes (nocity=1; cars, gates and the text layer still drawn). Under
+// software WebGL (CI) three pages drew 7-10 frames a second each without these, 60 with them.
+const PIXEL_RATIO = 0.5;
 
 const site = mkdtempSync(join(tmpdir(), 'lobby-race-browsers-'));
 let server: Server | undefined;
@@ -77,22 +82,44 @@ after(async () => {
 type Debug = any;
 const debug = (page: Page): Promise<Debug> => page.evaluate(() => (window as any).lobbyDebug());
 
+// What every page's lobby, simulation and race looked like, and the page errors so far.
+async function pageStates(): Promise<string> {
+  const states = await Promise.all(
+    players.map(async ({ nickname, page, errors }) => {
+      const state = await page
+        .evaluate(() => {
+          const d = (window as any).lobbyDebug?.();
+          const net = d?.net;
+          return d && {
+            state: d.state.kind,
+            asking: d.state.asking,
+            status: d.view?.status,
+            members: d.view?.members?.length,
+            net: net && { role: net.role, tick: net.tick, shownTick: net.shownTick, status: net.status, slot: net.ownSlot, slots: net.slots, hostLink: net.hostLink, race: net.race, ownCar: net.ownCar, pumps: net.pumps, stats: net.stats },
+            drawn: d.drawn && { race: d.drawn.race, board: d.drawn.board, question: d.drawn.question },
+          };
+        })
+        .catch((reason: unknown) => String(reason));
+      return `${nickname}: ${JSON.stringify(state)}\n${nickname} page errors: ${JSON.stringify(errors)}`;
+    }),
+  );
+  return states.join('\n');
+}
+
+// Any failure says what every page looked like at that moment.
+async function explained(body: () => Promise<void>): Promise<void> {
+  try {
+    await body();
+  } catch (error) {
+    throw new Error(`${(error as Error).message}\n${await pageStates()}`, { cause: error });
+  }
+}
+
 async function until(page: Page, what: string, condition: (arg: any) => unknown, arg?: unknown, timeout = WAIT_MS): Promise<void> {
   try {
     await page.waitForFunction(condition, arg, { timeout, polling: 50 });
   } catch (error) {
-    const states = await Promise.all(
-      players.map(async ({ nickname, page }) => {
-        const state = await page
-          .evaluate(() => {
-            const d = (window as any).lobbyDebug?.();
-            return d && { state: d.state.kind, status: d.view?.status, net: d.net && { tick: d.net.tick, status: d.net.status, slot: d.net.ownSlot, race: d.net.race }, drawn: d.drawn && { race: d.drawn.race, board: d.drawn.board?.length } };
-          })
-          .catch((reason: unknown) => String(reason));
-        return `${nickname}: ${JSON.stringify(state)}`;
-      }),
-    );
-    throw new Error(`waiting for ${what}: ${(error as Error).message}\n${states.join('\n')}`);
+    throw new Error(`waiting for ${what}: ${(error as Error).message}`);
   }
 }
 const press = async (page: Page, ...keys: string[]) => {
@@ -102,12 +129,12 @@ const everyone = (what: string, condition: (arg: any) => unknown, arg?: unknown,
   Promise.all(players.map(({ nickname, page }) => until(page, `${what} (${nickname})`, condition, arg, timeout)));
 
 async function player(nickname: string): Promise<Player> {
-  const context = await browser!.newContext({ viewport: { width: 800, height: 500 } });
+  const context = await browser!.newContext({ viewport: { width: 800, height: 500 }, deviceScaleFactor: PIXEL_RATIO });
   await context.addInitScript((name) => localStorage.setItem('ascii-racer-settings', JSON.stringify({ version: 1, nickname: name })), nickname);
   const page = await context.newPage();
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto(`${origin}/?lobby=debug&audio=debug`);
+  await page.goto(`${origin}/?lobby=debug&audio=debug&nocity=1`);
   await until(page, `${nickname} on the menu`, () => (window as any).lobbyDebug?.().state.kind === 'menu');
   const joined = { nickname, page, errors };
   players.push(joined);
@@ -143,6 +170,8 @@ async function drive(page: Page, route: Route, started: number): Promise<number>
   const held = new Set<string>();
   let steerLeft = 0;
   let lastTick = -1;
+  let raced = false;
+  let nextGate = 0;
   const set = async (key: string, down: boolean) => {
     if (down === held.has(key)) return;
     if (down) {
@@ -162,6 +191,12 @@ async function drive(page: Page, route: Route, started: number): Promise<number>
     if (shown.race?.phase === 'finished') {
       for (const key of [...held]) await set(key, false);
       return shown.race.finishTick - shown.race.startTick - COUNTDOWN_TICKS;
+    }
+    // The own race is gone from the screen only after the end: the grace after the first finish ran out first.
+    assert.ok(!raced || shown.race, `the race ended before this car finished (next gate ${nextGate} of ${route.gates.length})`);
+    if (shown.race) {
+      raced = true;
+      nextGate = shown.race.nextGate;
     }
     if (!shown.car || !shown.race || shown.tick === lastTick) {
       await page.waitForTimeout(DRIVE_POLL_MS);
@@ -196,7 +231,7 @@ const countdownOnEveryPage = (startedAfter: number) =>
 
 const confirmedTick = async (page: Page) => (await debug(page)).net.tick as number;
 
-test('a host and two guests race through real keys: start, gates, finish, board, end by the question, settings mid-race', { timeout: 15 * 60_000 }, async () => {
+test('a host and two guests race through real keys: start, gates, finish, board, end by the question, settings mid-race', { timeout: 15 * 60_000 }, () => explained(async () => {
   const host = (await player('Hosty')).page;
   // Create lobby: a small city with short routes, so a race is a minute.
   await press(host, 'ArrowDown', 'ArrowDown', 'ArrowDown', 'Enter');
@@ -258,14 +293,25 @@ test('a host and two guests race through real keys: start, gates, finish, board,
     assert.equal(kinds, ['beep', 'beep', 'beep', 'go', ...Array(gates - 1).fill('checkpoint'), 'finish'].join(' '), `${nickname}'s race sounds`);
   }
   console.log(`first race: ${boards[0].map(({ place, nickname, ticks }) => `${place}. ${nickname} ${ticks}`).join(', ')}`);
+  for (const { nickname, page } of players.slice(1)) {
+    const { stats } = (await debug(page)).net;
+    console.log(`${nickname} through the first race: own inputs substituted ${stats.ownSubstituted} of ${stats.ownInputs}`);
+  }
 
   // Free driving after: a guest's car answers its keys, nobody is held.
-  await guests[1].keyboard.down('KeyW');
-  await until(guests[1], 'free driving after the race', () => {
-    const net = (window as any).lobbyDebug().net;
-    return net.shownCars[net.ownSlot]?.speed > 3;
-  });
-  await guests[1].keyboard.up('KeyW');
+  // Forwards, or backwards when it stopped after its finish against something ahead (the city is random).
+  const freeDriving = async (key: string, timeout: number) => {
+    await guests[1].keyboard.down(key);
+    try {
+      await until(guests[1], `free driving after the race (${key})`, () => {
+        const net = (window as any).lobbyDebug().net;
+        return net.shownCars[net.ownSlot]?.speed > 3;
+      }, undefined, timeout);
+    } finally {
+      await guests[1].keyboard.up(key);
+    }
+  };
+  await freeDriving('KeyW', FREE_FORWARD_MS).catch(() => freeDriving('KeyS', WAIT_MS));
 
   // A second race, ended by the host through the question: Enter asks, Enter ends.
   await press(host, 'Enter');
@@ -318,9 +364,12 @@ test('a host and two guests race through real keys: start, gates, finish, board,
   await countdownOnEveryPage(-1);
   await sameStates('racing in the new city');
 
+  // The host's link started at the new world's tick 0 and counts a frame-loop pump per drawn frame.
+  const { pumps, tick } = (await debug(host)).net;
+  console.log(`host: ${((pumps.frame * 60) / tick).toFixed(1)} frames a second in the new city`);
   for (const { nickname, page } of players.slice(1)) {
     const { stats } = (await debug(page)).net;
-    console.log(`${nickname} since the new city: rewinds ${stats.rewinds} (race ${stats.rewindReasons.race}), most steps a call ${stats.maxStepsPerPump}, horizon max ${stats.maxHorizon}`);
+    console.log(`${nickname} since the new city: rewinds ${stats.rewinds} (race ${stats.rewindReasons.race}), most steps a call ${stats.maxStepsPerPump}, horizon max ${stats.maxHorizon}, own inputs substituted ${stats.ownSubstituted} of ${stats.ownInputs}`);
   }
   for (const { nickname, errors } of players) assert.deepEqual(errors, [], `${nickname}: no page error`);
-});
+}));

@@ -26,6 +26,7 @@ import {
   LobbyGuest,
   LobbyHost,
   MAX_CONTROL_MESSAGE_BYTES,
+  START_LEAD,
   MIN_RACE_START_GAP,
   RACE_LEAD,
   ROUTE_BURST,
@@ -76,6 +77,8 @@ export interface LinkConfig {
 const PERFECT: LinkConfig = { delay: 0, jitter: 0, loss: 0, reorder: 0, duplicate: 0 };
 const RTO_MS = 200;
 const HIDDEN_TIMER_MS = 1000;
+const SLOW_FRAME_MS = 110; // a page drawing 9 frames a second (three pages under software WebGL in CI), 55 to 165 ms apart
+const SLOW_LATE_SHARE = 0.01; // of a slow guest's inputs substituted by the host once its lead has settled
 const REORDER_MS = 40;
 
 interface Event {
@@ -134,6 +137,7 @@ interface Client {
   stalledUntil: number;
   hidden: boolean; // no frame loop; its timer once every hiddenMs, as in a hidden tab
   hiddenMs: number;
+  busy: boolean; // a slow page: its main thread busy from one frame to the next, messages handled at the next frame
   alive: boolean;
   member: boolean; // in the lobby's member list (the host's view)
   hashes: Map<number, number>;
@@ -254,6 +258,7 @@ class Sim {
       stalledUntil: 0,
       hidden: false,
       hiddenMs: HIDDEN_TIMER_MS,
+      busy: false,
       alive: true,
       member: true,
       hashes: new Map(),
@@ -590,6 +595,8 @@ class Sim {
       if (this.time < client.stalledUntil) return this.at(client.stalledUntil, next);
       this.pump(client);
       const period = client.hidden ? client.hiddenMs : client.frameMs + (this.random() - 0.5) * client.frameJitter;
+      // Busy until just before its next frame, when the messages that came meanwhile are handled.
+      if (client.busy && !client.hidden) client.stalledUntil = this.time + (period - 1) / client.rate;
       this.at(this.time + period / client.rate, next);
     };
     this.at(this.time, next);
@@ -833,6 +840,34 @@ describe('lobby net: a host and its guests', { timeout: 120_000 }, () => {
     expect(sim.mismatches()).toEqual([]);
     expect(hostStats(sim).resyncsServed).toBe(0);
   });
+
+  // Before the fix a slow page's every call counted as a stall of its own (more than 3 ticks due) and a slow host's
+  // every pump as a late burst, so the lead never rose, and an input packet carried only the last 8 codes, so a frame
+  // of more than 8 ticks never sent the older ones: 5 to 14 % of a slow guest's inputs were substituted.
+  for (const slowHost of [false, true]) {
+    it(`a slow page (9 frames a second, messages handled between frames) as guest${slowHost ? ' and host' : ''}: the lead rises until its inputs are on time`, () => {
+      const sim = new Sim(10);
+      const host = sim.addHost();
+      const guests = [1, 2].map((i) => sim.addGuest(i, { ...PERFECT, delay: 20, jitter: 4 }));
+      for (const client of slowHost ? [host, ...guests] : guests) {
+        client.busy = true;
+        client.frameMs = SLOW_FRAME_MS;
+        client.frameJitter = SLOW_FRAME_MS;
+      }
+      sim.run(5_000);
+      const before = guests.map((g) => ({ ...guestNet(g).stats }));
+      sim.run(20_000);
+      expect(sim.mismatches()).toEqual([]);
+      for (const [i, g] of guests.entries()) {
+        const { stats } = guestNet(g);
+        const inputs = stats.ownInputs - before[i]!.ownInputs;
+        expect(inputs).toBeGreaterThan(19 * 60);
+        expect(stats.ownSubstituted - before[i]!.ownSubstituted).toBeLessThanOrEqual(inputs * SLOW_LATE_SHARE);
+        expect(stats.lead).toBeGreaterThan(START_LEAD);
+        expect(stats.resyncRequests).toBe(0);
+      }
+    });
+  }
 
   it('a hidden host (no frame loop, a timer once a second) keeps every frame on time through its guests\' packets', () => {
     const sim = new Sim(8);

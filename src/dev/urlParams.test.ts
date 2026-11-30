@@ -5,13 +5,19 @@ import { CELL_WIDTH_MAX, CELL_WIDTH_MIN } from './menu.ts';
 
 describe('parseUrlParams', () => {
   it('is a no-op without parameters', () => {
-    expect(parseUrlParams('')).toEqual({ seed: null, blocks: null, day: null, renderMode: null, camera: null, tick: null, shot: false, drive: false, replay: false, hud: null, cellWidth: null, race: true, gate: null, car: null, state: 'menu', dnf: false, next: null, giveUp: false, board: null, entry: null, edit: null, joinStatus: null, members: null, lobbyRace: null, guest: false, ask: false, lobbyEdit: false, shape: null, color: null, lobbyDebug: false, audioDebug: false, dailyStorage: true });
+    expect(parseUrlParams('')).toEqual({ seed: null, blocks: null, day: null, renderMode: null, camera: null, tick: null, shot: false, drive: false, replay: false, hud: null, cellWidth: null, race: true, gate: null, car: null, state: 'menu', dnf: false, next: null, giveUp: false, board: null, entry: null, edit: null, joinStatus: null, members: null, lobbyRace: null, guest: false, ask: false, lobbyEdit: false, noCity: false, shape: null, color: null, lobbyDebug: false, audioDebug: false, dailyStorage: true });
   });
 
   it('reads blocks as a whole number from 3 to 14, never with a daily state', () => {
     expect(parseUrlParams('?blocks=10').blocks).toBe(10);
     for (const bad of ['2', '15', '6.5', '', 'x']) expect(() => parseUrlParams(`?blocks=${bad}`), bad).toThrow();
     expect(() => parseUrlParams('?state=daily&day=3&shot&blocks=6')).toThrow();
+  });
+
+  it('reads nocity=1 alone', () => {
+    expect(parseUrlParams('?nocity=1').noCity).toBe(true);
+    expect(parseUrlParams('?state=lobby&nocity=1&lobby=debug').noCity).toBe(true);
+    for (const bad of ['nocity=0', 'nocity=', 'nocity=yes']) expect(() => parseUrlParams(`?${bad}`), bad).toThrow();
   });
 
   it('reads the held lobby race parameters only with a held lobby', () => {

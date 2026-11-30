@@ -39,7 +39,9 @@ export const MAX_PACKET_BYTES = 1_200; // the mesh's inputs channel limit (MAX_I
 export const MAX_CONTROL_MESSAGE_BYTES = 16_384; // and its control channel's
 
 export const FRAME_REDUNDANCY = 8; // frames per packet in steady play: up to 7 lost packets in a row cost nothing
-export const INPUT_REDUNDANCY = 8; // a guest's inputs per packet, the newest last
+// A guest's input packet carries every code its last INPUT_REDUNDANCY packets gave (8 at 60 frames a second, more
+// on a slow page, at most MAX_INPUT_COUNT), the newest last: up to 7 lost packets in a row cost nothing.
+export const INPUT_REDUNDANCY = 8;
 export const HASH_EVERY = 30; // ticks between hashes in the frames (twice a second)
 export const JOIN_LEAD = 6; // ticks from the host deciding a join to the frame it takes effect in
 export const RACE_LEAD = JOIN_LEAD; // and a race start or end
@@ -56,7 +58,8 @@ export const LINK_GRACE_TICKS = 5 * TICKS_PER_SECOND; // a guest whose link is d
 export const MAX_HOST_TICKS_PER_PUMP = 2 * TICKS_PER_SECOND; // a late host catches up at most this much per call
 export const MAX_HOST_DEBT_TICKS = 10 * TICKS_PER_SECOND; // a host further behind its clock skips the rest
 export const HOST_INPUT_DELAY = 0; // ticks; the host's own input goes into the frame it is sampled for
-// Packets of a pump that built more frames than this carry no margin: a late host's burst says nothing of the lead.
+// Packets of a pump that built more frames than this and STALL_PACE times the host's usual carry no margin: a late
+// host's burst says nothing of the lead, a slow host's every pump does.
 export const ON_TIME_FRAMES = 2;
 export const BURST_REPEAT = 3;
 // Guests: a playout buffer of PLAYOUT_FRAMES frames ahead of the one applied, kept by applying 2 or 0 frames on a
@@ -99,7 +102,12 @@ export const STUCK_TICKS = 2 * TICKS_PER_SECOND; // packets arriving but no usab
 // polls, schedules the join and sends the snapshot at once. The host acts on one per HELLO_MIN_GAP ticks of its clock.
 export const HELLO_EVERY = TICKS_PER_SECOND / 2;
 export const HELLO_MIN_GAP = ROSTER_POLL_TICKS;
-const STALLED_TICKS = 3; // local ticks due in one call: the guest itself was held up
+// A guest's call with more local ticks due than STALLED_TICKS and STALL_PACE times its usual is a stall of its own; a
+// page that is merely slow is not. The usual (`pace`, host and guest) is smoothed by PACE_GAIN over the calls that
+// run any tick.
+const STALLED_TICKS = 3;
+const STALL_PACE = 2;
+const PACE_GAIN = 1 / 8;
 // Prediction (rollback): besides the confirmed state a guest shows a predicted one at its present tick (the newest it
 // gave its own input for): the confirmed state stepped on with its own inputs and every other car's last confirmed
 // one. A frame that differs from what was predicted for its tick replays it from the confirmed state. It runs at most
@@ -668,6 +676,7 @@ export class LobbyHost {
   private startAt: number;
   private built = 0;
   private recent: number[] = Array.from({ length: BURST_REPEAT }, () => 0); // frames built by the last pumps
+  private pace = 1; // frames built per pump that built any, smoothed
   private lastStepAt: number;
   private targets: HostLink[] = []; // open links, from the last poll
   private polling = true; // off while a hello catches the clock up, so the join comes after
@@ -699,7 +708,8 @@ export class LobbyHost {
     if (built > 0) {
       this.recent.shift();
       this.recent.push(built);
-      this.sendFrames(this.recent.reduce((sum, n) => sum + n, 0), built <= ON_TIME_FRAMES);
+      this.sendFrames(this.recent.reduce((sum, n) => sum + n, 0), built <= Math.max(ON_TIME_FRAMES, STALL_PACE * this.pace));
+      this.pace += (built - this.pace) * PACE_GAIN;
     }
     return built;
   }
@@ -1112,9 +1122,11 @@ export class LobbyGuest {
   private windowStart = 0;
   private minMargin = Infinity;
   private disturbed = false; // the window saw the guest itself stall or catch up: its margins say nothing
+  private pace = 1; // local ticks due per call, smoothed
   private marginTick = -1;
   private inputTick = -1; // the newest tick an input was given for
   private firstInputTick = -1;
+  private sentNewest: number[] = Array.from({ length: INPUT_REDUNDANCY }, () => -1); // of the last packets, oldest first
   private inputCodes = new Uint8Array(INPUT_RING);
   private inputTicks = new Int32Array(INPUT_RING).fill(-1);
   private sampledAt = new Int32Array(INPUT_RING);
@@ -1201,11 +1213,12 @@ export class LobbyGuest {
     if (this.closed) return 0;
     const now = this.deps.now();
     let due = Math.floor((now - this.startAt) / TICK_MS) + 1 - this.localTicks;
+    if (due > Math.max(STALLED_TICKS, STALL_PACE * this.pace)) this.disturbed = true;
     if (due > MAX_LOCAL_TICKS_PER_PUMP) {
       this.localTicks += due - MAX_LOCAL_TICKS_PER_PUMP;
       due = MAX_LOCAL_TICKS_PER_PUMP;
     }
-    if (due > STALLED_TICKS) this.disturbed = true;
+    if (due > 0) this.pace += (due - this.pace) * PACE_GAIN;
     let steps = 0;
     let gave = false;
     this.budget = MAX_PREDICTED_STEPS_PER_PUMP;
@@ -1633,7 +1646,10 @@ export class LobbyGuest {
   }
 
   private sendInputs(): void {
-    const count = Math.min(INPUT_REDUNDANCY, this.inputTick - this.firstInputTick + 1);
+    const from = Math.max(this.sentNewest[0]! + 1, this.firstInputTick, this.inputTick - MAX_INPUT_COUNT + 1);
+    const count = this.inputTick - from + 1;
+    this.sentNewest.shift();
+    this.sentNewest.push(this.inputTick);
     const codes = new Uint8Array(count);
     for (let i = 0; i < count; i++) codes[i] = this.inputCodes[(this.inputTick - count + 1 + i) % INPUT_RING]!;
     const bytes = encodeInputPacket(this.inputTick, codes);
