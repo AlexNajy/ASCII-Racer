@@ -4,7 +4,7 @@ import { createRace } from '../game/race.ts';
 import { roadGraph } from '../game/roadGraph.ts';
 import { generateRoute } from '../game/route.ts';
 import { drawHud, GIVE_UP_MIN_TEXT, GIVE_UP_SHORT_TEXT, GIVE_UP_TEXT, giveUpShown, MS_TO_KMH } from './hud.ts';
-import { minimapLayout, type Minimap } from './minimap.ts';
+import { createMinimap, type Minimap } from './minimap.ts';
 import { TextGrid } from './textGrid.ts';
 
 const PANEL_WIDTH = 15;
@@ -144,6 +144,21 @@ describe('drawHud', () => {
     drawHud(grid, { speed: 10, topSpeed: 0 });
     expect(row(grid, 7)).not.toContain('#');
   });
+
+  it('leaves the speedometer see-through without a car, keeping its place, and blanks it when the car goes', () => {
+    const grid = new TextGrid(100, 40);
+    const rects: { left: number; top: number; width: number; height: number }[] = [];
+    drawHud(grid, { speed: null, topSpeed: 32 }, rects);
+    expect(rects).toEqual([{ left: panelLeft(grid), top: panelTop(grid), width: PANEL_WIDTH, height: PANEL_HEIGHT }]);
+    for (let y = 0; y < PANEL_HEIGHT; y++) expect(row(grid, y).trim()).toBe('');
+    expect(grid.get(panelLeft(grid), panelTop(grid))?.background).toBe(false);
+    drawHud(grid, { speed: 12, topSpeed: 32 });
+    drawHud(grid, { speed: null, topSpeed: 32 });
+    for (let y = 0; y < PANEL_HEIGHT; y++) expect(row(grid, y).trim()).toBe('');
+    grid.dirty = false;
+    drawHud(grid, { speed: null, topSpeed: 32 });
+    expect(grid.dirty).toBe(false);
+  });
 });
 
 describe('give-up question', () => {
@@ -201,7 +216,6 @@ describe('give-up question', () => {
 
   it('is drawn whenever it is asked on any grid that can show the question, and leaves no trace', () => {
     const city = generateCity({ ...DEFAULT_CITY_SETTINGS });
-    const layout = minimapLayout(city);
     const car = { x: 0, z: 0, heading: 0 };
     const drawWithMap = (grid: TextGrid, minimap: Minimap, giveUp: boolean): boolean =>
       drawHud(grid, { speed: 5, topSpeed: 32, minimap: { minimap, car }, race: { race: createRace(route, 0), tick: 30, guidance: null, giveUp } });
@@ -214,7 +228,7 @@ describe('give-up question', () => {
     for (const [columns, rows] of sizes) {
       const label = `${columns} x ${rows}`;
       const grid = new TextGrid(columns, rows);
-      const minimap: Minimap = { layout, drawn: null, route: null, overlay: new Map() };
+      const minimap = createMinimap(city);
       expect(drawWithMap(grid, minimap, false), label).toBe(false);
       const drawn = drawWithMap(grid, minimap, true);
       const shown = text(grid);
@@ -227,7 +241,7 @@ describe('give-up question', () => {
       expect(grid.dirty, label).toBe(false);
       drawWithMap(grid, minimap, false);
       const fresh = new TextGrid(columns, rows);
-      drawWithMap(fresh, { layout, drawn: null, route: null, overlay: new Map() }, false);
+      drawWithMap(fresh, createMinimap(city), false);
       expect(cells(grid), label).toEqual(cells(fresh));
     }
   });

@@ -1,11 +1,15 @@
 // Every backend test against the local Supabase stack (Docker must be running): start what is needed, reset the
-// database, pgTAP, the database lint, the functions' unit tests, then the functions end to end over HTTP.
+// database, pgTAP, the database lint, the functions' unit tests, the functions end to end over HTTP, then lobby
+// presence end to end over Realtime, then the peer mesh and lobby races between real browsers.
 // `node scripts/backend.mjs stop` stops the stack.
 import { spawnSync } from 'node:child_process';
 
 const DENO_CONFIG = 'supabase/functions/deno.json';
 const UNIT_TESTS = ['supabase/functions/tests/handlers.test.ts', 'supabase/functions/tests/http.test.ts'];
 const E2E_TESTS = ['supabase/functions/tests/e2e.test.ts'];
+const LOBBY_TESTS = 'scripts/lobby-e2e.ts';
+const BROWSER_TESTS = 'scripts/lobby-browsers.mjs';
+const RACE_BROWSER_TESTS = 'scripts/lobby-race-browsers.ts';
 
 function run(command, args, options = {}) {
   console.log(`\n> ${command} ${args.join(' ')}`);
@@ -42,4 +46,8 @@ if (process.argv[2] === 'stop') {
     SUPABASE_ANON_KEY: stack.ANON_KEY,
     SUPABASE_SERVICE_KEY: stack.SECRET_KEY ?? stack.SERVICE_ROLE_KEY,
   });
+  const lobbyEnv = { ...process.env, SUPABASE_URL: stack.API_URL, SUPABASE_PUBLISHABLE_KEY: stack.PUBLISHABLE_KEY };
+  run('node', ['--disable-warning=ExperimentalWarning', '--test', LOBBY_TESTS], { env: lobbyEnv });
+  run('node', ['--test', BROWSER_TESTS], { env: lobbyEnv });
+  run('node', ['--disable-warning=ExperimentalWarning', '--test', RACE_BROWSER_TESTS], { env: lobbyEnv });
 }

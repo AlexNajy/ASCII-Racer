@@ -39,11 +39,12 @@ export function createParticles(): Particles {
 }
 
 // `count` particles flying out of `position` along `direction` (unit length) at up to `speed` m/s, scattered by the
-// kind's spread, with a kick upwards.
-export function burst(particles: Particles, kind: ParticleKind, position: Vec3, direction: Vec3, count: number, speed: number) {
+// kind's spread, with a kick upwards; none past `limit` particles alive (below MAX_PARTICLES to keep room for others).
+export function burst(particles: Particles, kind: ParticleKind, position: Vec3, direction: Vec3, count: number, speed: number, limit = MAX_PARTICLES) {
   const { random } = particles;
   const jitter = () => (2 * random() - 1) * kind.spread;
-  for (let i = 0; i < count && particles.list.length < MAX_PARTICLES; i++) {
+  const most = Math.min(limit, MAX_PARTICLES);
+  for (let i = 0; i < count && particles.list.length < most; i++) {
     const v = speed * (0.3 + 0.7 * random());
     particles.list.push({
       position: [...position],

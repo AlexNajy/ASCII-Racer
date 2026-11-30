@@ -5,7 +5,34 @@ import { CELL_WIDTH_MAX, CELL_WIDTH_MIN } from './menu.ts';
 
 describe('parseUrlParams', () => {
   it('is a no-op without parameters', () => {
-    expect(parseUrlParams('')).toEqual({ seed: null, day: null, renderMode: null, camera: null, tick: null, shot: false, drive: false, replay: false, hud: null, cellWidth: null, race: true, gate: null, car: null, state: 'menu', dnf: false, next: null, giveUp: false, board: null, entry: null, edit: null, shape: null, color: null, audioDebug: false, dailyStorage: true });
+    expect(parseUrlParams('')).toEqual({ seed: null, blocks: null, day: null, renderMode: null, camera: null, tick: null, shot: false, drive: false, replay: false, hud: null, cellWidth: null, race: true, gate: null, car: null, state: 'menu', dnf: false, next: null, giveUp: false, board: null, entry: null, edit: null, joinStatus: null, members: null, lobbyRace: null, guest: false, ask: false, lobbyEdit: false, noCity: false, shape: null, color: null, lobbyDebug: false, audioDebug: false, dailyStorage: true });
+  });
+
+  it('reads blocks as a whole number from 3 to 14, never with a daily state', () => {
+    expect(parseUrlParams('?blocks=10').blocks).toBe(10);
+    for (const bad of ['2', '15', '6.5', '', 'x']) expect(() => parseUrlParams(`?blocks=${bad}`), bad).toThrow();
+    expect(() => parseUrlParams('?state=daily&day=3&shot&blocks=6')).toThrow();
+  });
+
+  it('reads nocity=1 alone', () => {
+    expect(parseUrlParams('?nocity=1').noCity).toBe(true);
+    expect(parseUrlParams('?state=lobby&nocity=1&lobby=debug').noCity).toBe(true);
+    for (const bad of ['nocity=0', 'nocity=', 'nocity=yes']) expect(() => parseUrlParams(`?${bad}`), bad).toThrow();
+  });
+
+  it('reads the held lobby race parameters only with a held lobby', () => {
+    const base = '?state=lobby&tick=300&members=5';
+    expect(parseUrlParams(`${base}&lobbyrace=racing`).lobbyRace).toBe('racing');
+    expect(parseUrlParams(`${base}&lobbyrace=ended&guest=1`).guest).toBe(true);
+    expect(parseUrlParams(`${base}&lobbyrace=countdown&ask=1`).ask).toBe(true);
+    expect(parseUrlParams(`${base}&lobbyedit=1&entry=5`).lobbyEdit).toBe(true);
+    expect(parseUrlParams(`${base}&lobbyedit=1&entry=5`).entry).toBe(5);
+    for (const bad of ['lobbyrace=fast', 'lobbyrace=ended&ask=1', 'lobbyrace=racing&guest=1&ask=1', 'guest=0', 'lobbyedit=1&guest=1', 'ask=1']) {
+      expect(() => parseUrlParams(`${base}&${bad}`), bad).toThrow();
+    }
+    expect(() => parseUrlParams('?state=lobby&lobbyrace=racing')).toThrow(); // not held
+    expect(() => parseUrlParams('?state=race&tick=3&lobbyrace=racing')).toThrow();
+    expect(() => parseUrlParams('?state=lobby&tick=3&members=1&guest=1')).toThrow();
   });
 
   it('reads audio=debug and nothing else', () => {
@@ -168,6 +195,17 @@ describe('parseUrlParams', () => {
     }
   });
 
+  it('starts on the create lobby screen with a row selected and a seed being typed, or in a lobby', () => {
+    expect(parseUrlParams('?state=createlobby').state).toBe('createLobby');
+    expect(parseUrlParams('?state=createlobby&entry=5').entry).toBe(5);
+    expect(() => parseUrlParams('?state=createlobby&entry=6')).toThrow();
+    expect(parseUrlParams('?state=createlobby&edit=48213').edit).toBe('48213');
+    for (const bad of ['?state=createlobby&edit=abc', '?state=createlobby&edit=12345678', '?state=createlobby&edit=-4']) {
+      expect(() => parseUrlParams(bad)).toThrow();
+    }
+    expect(parseUrlParams('?state=lobby&seed=3&blocks=10')).toMatchObject({ state: 'lobby', seed: 3, blocks: 10 });
+  });
+
   it('starts in the garage with a row selected, and picks the car', () => {
     expect(parseUrlParams('?state=garage').state).toBe('garage');
     expect(parseUrlParams('?state=garage&entry=1').entry).toBe(1);
@@ -261,5 +299,21 @@ describe('parseUrlParams', () => {
     expect(() => parseUrlParams(`?cell=${CELL_WIDTH_MAX + 1}`)).toThrow();
     expect(() => parseUrlParams('?cell=7.5')).toThrow();
     expect(() => parseUrlParams('?cell=')).toThrow();
+  });
+
+  it('reads the join screen, its code and status, and a made-up lobby for shots', () => {
+    expect(parseUrlParams('?state=joinlobby').state).toBe('joinLobby');
+    const join = parseUrlParams('?state=joinlobby&edit=ABC2&joinstatus=notFound');
+    expect([join.edit, join.joinStatus]).toEqual(['ABC2', 'notFound']);
+    for (const bad of ['?state=joinlobby&edit=abc', '?state=joinlobby&edit=ABC2345', '?state=joinlobby&edit=AB0', '?state=joinlobby&joinstatus=lost', '?joinstatus=full']) {
+      expect(() => parseUrlParams(bad), bad).toThrow();
+    }
+    expect(parseUrlParams('?state=lobby&members=5').members).toBe(5);
+    for (const bad of ['?members=3', '?state=lobby&members=0', '?state=lobby&members=9', '?state=lobby&members=2.5']) expect(() => parseUrlParams(bad), bad).toThrow();
+  });
+
+  it('types the create screen\'s seed only on its row', () => {
+    expect(parseUrlParams('?state=createlobby&edit=12&entry=0').edit).toBe('12');
+    expect(() => parseUrlParams('?state=createlobby&edit=12&entry=2')).toThrow();
   });
 });

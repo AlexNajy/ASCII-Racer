@@ -30,3 +30,17 @@ export const REFERENCE_RACES: [number, number, number][] = [
   [0, 746813, 2422616063],
   [329, 424449, 1818073889],
 ];
+
+// Lobby values: not in the simulation fingerprint. Replace them together with a new LOBBY_VERSION and its
+// fingerprint (lobbyVersion.test.ts).
+
+// The scripted lobby run (lobbyWorld.test.ts): eight slots on seed 1, cars joining and leaving at fixed ticks, the
+// contact run (a pile-up in the middle junction, a join onto a car standing on the spot, a head-on), part of the
+// first on both cities of LOBBY_CITY_DIGESTS, then the scripted race (two races, a leave and a join mid-race).
+export const LOBBY_REFERENCE_HASH = 1695495847;
+
+// seed, then LOBBY_SIZES, LOBBY_DOWNTOWNS and LOBBY_AVENUES indices, cityDigest of the city generated
+export const LOBBY_CITY_DIGESTS: [number, number, number, number, number][] = [
+  [3, 0, 0, 0, 2268073677],
+  [4, 2, 2, 2, 2974443558],
+];

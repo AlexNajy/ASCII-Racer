@@ -27,6 +27,8 @@ npm run backend:stop   # stop it
 
 - Menu and finish screen: `Up` / `Down` or `W` / `S` to choose (wraps round), `Enter` to pick; or point at an entry and click
 - Settings: `Up` / `Down` or `W` / `S` to choose, `Left` / `Right` or `A` / `D` to change volume and glyph size, `Enter` to switch mute and fullscreen or to type a nickname (`Enter` saves, `Esc` cancels); clicks work too (on the volume bar, on the glyph size's `<` `>`); saved in the browser. Its key list is `src/app/keys.ts`, the same as this list
+- Create lobby (from the menu): `Up` / `Down` or `W` / `S` to choose a row, `Left` / `Right` or `A` / `D` (or a click on `<` `>`) to change city size, downtown, avenues and route length, `Enter` (or a click) on `seed` to type digits (`Enter` saves, empty means random, `Esc` cancels), `Enter` on `create` builds the city and opens the lobby with its code; `Esc` in the lobby closes it for everyone
+- Join lobby (from the menu): type the host's code (letters and digits, any case; `Backspace` deletes), `Enter` joins once all six are typed and lands you in the host's city; the line under the code says `joining...`, `no lobby with that code`, `lobby full`, `game updated: reload` or `lobbies unavailable`; `Esc` cancels or goes back. In a lobby the panel top left shows the code, how many are in and who (host and you marked; the host sees each guest's link, a guest says `connecting to host...`, `syncing...` or `no link to host - esc` until its car is in, and watches the middle junction from above meanwhile); the other players drive their garage cars with their nicknames over them and show as `*` in their colour on the minimap; `Esc` leaves it, and when the host leaves you are back on this screen with `lobby closed`
 - Garage: `Up` / `Down` or `W` / `S` to choose shape or colour, `Left` / `Right` or `A` / `D` to change it (wraps round), or click its `<` `>`; the car turns on a lit spot and shows each change at once; saved in the browser and used in every race
 - Daily: one race a day, the same for everyone, one try; the pre-race screen shows the day and the route (`Enter` starts, `Esc` goes back without using the try); afterwards the daily entry shows the time (or did not finish), with the game's server your rank, how many you beat, the curve of everyone's times with your bar marked and the top times, and the countdown to the next one; `share` (Enter or a click) copies a short text with the day, your time, how many you beat and a one-line curve with your bar marked, `Up`/`Down` choose between it and the menu
 - Unlimited: a new random city and route each time; after the finish, `again` (same route), `next` (new city and route) or `menu`
@@ -186,18 +188,27 @@ npm run backend:stop   # stop it
   - [x] Tires and impacts: a screech that fades in with drift, thuds by collision speed
   - [x] Ambience: a low city hum
   - [x] Race sounds: countdown, checkpoint, finish
-- [ ] **19. Lobbies**
-  - [ ] Minimap scale for large cities: a smaller cell count per block when the map would cover more than about a third of the screen height (10×10 cities on laptop screens)
-  - [ ] Create lobby screen: settings, generated city, lobby code
-  - [ ] Join lobby screen and lobby presence over Supabase Realtime
-  - [ ] WebRTC data channels between players, signalled through the lobby
-  - [ ] Other players' cars: garage look and nickname, driven from their inputs
-  - [ ] Car against car collisions in the simulation
-  - [ ] Rollback: late inputs rewind and replay the simulation, tested headless with simulated delay and loss
-  - [ ] Lobby races: host starts a route, start grid, results board, back to free driving
-  - [ ] Positional sound for other cars (`PannerNode`)
+- [x] **19. Lobbies**
+  - [x] Minimap scale for large cities: a smaller cell count per block when the map would cover more than about a third of the screen height (10×10 cities on laptop screens)
+  - [x] Create lobby screen: settings, generated city, lobby code
+  - [x] Join lobby screen and lobby presence over Supabase Realtime
+  - [x] WebRTC data channels between players, signalled through the lobby
+  - [x] Lobby world: a simulation with a car per player slot, stepped from one input per car, with snapshots, a binary form and a state hash; a car alone in it drives exactly as in single player
+  - [x] Lobby simulation over the links: the host makes one frame of everyone's inputs per tick and sends it to the guests, who send it their inputs and simulate the frames in order; joins and leaves ride in the frames, a joiner starts from a snapshot, a state hash catches a desync
+  - [x] Other players' cars on screen: garage look, nickname over the car, markers on the minimap
+  - [x] Car against car collisions in the simulation
+  - [x] Rollback: late inputs rewind and replay the simulation, tested headless with simulated delay and loss
+  - [x] Lobby race in the lobby world: a race as part of the lobby simulation (route from a seed, everyone on a start grid, countdown, gates and a finish tick per car, an end, then free driving with the results kept), in the snapshots, the binary form and the hash
+  - [x] Lobby race over the links: the host's race start and end ride in the frames like joins, a joiner's snapshot carries the race, the prediction steps it
+  - [x] Lobby race on screen: the host starts a route (and another, or changes the settings), gates, race HUD, route on the minimap, countdown and race sounds, a results board at the end, then free driving
+  - [x] Positional sound for other cars (`PannerNode`)
 - [ ] **20. Release**
   - [ ] Page title, description, social preview image, favicon
   - [ ] Performance pass: 60 fps at default settings, first load size and time
+  - [ ] Narrow gaps: a car steering in a gap barely wider than itself sinks into the buildings beside it and can come out the other side (collisions never turn the car); a car must never end up inside a building. Single-player physics: needs a simulation version bump and new reference values, deployed with the server
+  - [ ] Alley locks (after Narrow gaps): two cars meeting in a 4 m alley or alley crossing of a mid-density block can end up to 1 m inside each other for 20 s and jammed so that one can't drive away; a car must always be able to drive away and cars stay out of each other in alleys too. The diagnosis and what was tried are in `docs/lobbies.md`. Lobby simulation: a `LOBBY_VERSION` bump
+  - [ ] Crash effects on predicted ticks: a guest's debris and thuds at the moment its screen shows the crash, instead of late by the prediction horizon (0.15 s on a near link, 0.4 s at 150 ms one way)
+    - blocked: built twice and failed review twice (hits a replay found were lost, then a guessed hit and the real one were both thrown; guessed hits that never happen can't be taken back: 252 against 125 real ones in random play at 250 ms). Effects come from the confirmed steps instead. For the owner: is the late thud good enough, or should this be tried again another way
+  - [x] A guest just joined: a guest that has just joined a lobby can be left with an input lead of 2 that lands almost none of its inputs for its first seconds (183 of 188 replaced by the host in one dump, its car standing while its keys are held; 2 to 3 runs in 10 of the mesh browser test at 60 frames a second in a Linux container, with the netcode before the slow-page fixes too). The lead to follow is in `docs/lobbies.md`. Netcode timing only: no `LOBBY_VERSION` bump expected
   - [ ] Play through every mode from the built site and fix what breaks
   - [ ] README: what the game is, how to play, the link

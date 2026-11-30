@@ -25,7 +25,8 @@
     "seed": { "enabled": false }
   },
 
-  "realtime": { "enabled": false },
+  // Lobbies: presence and broadcast on public channels (no database changes are streamed).
+  "realtime": { "enabled": true },
   "studio": { "enabled": false },
   "local_smtp": { "enabled": false },
   "storage": { "enabled": false },
