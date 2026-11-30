@@ -203,7 +203,7 @@ npm run backend:stop   # stop it
   - [x] Lobby race on screen: the host starts a route (and another, or changes the settings), gates, race HUD, route on the minimap, countdown and race sounds, a results board at the end, then free driving
   - [x] Positional sound for other cars (`PannerNode`)
 - [ ] **20. Release**
-  - [ ] Page title, description, social preview image, favicon
+  - [x] Page title, description, social preview image, favicon
   - [ ] Performance pass: 60 fps at default settings, first load size and time
   - [ ] Narrow gaps: a car steering in a gap barely wider than itself sinks into the buildings beside it and can come out the other side (collisions never turn the car); a car must never end up inside a building. Single-player physics: needs a simulation version bump and new reference values, deployed with the server
   - [ ] Alley locks (after Narrow gaps): two cars meeting in a 4 m alley or alley crossing of a mid-density block can end up to 1 m inside each other for 20 s and jammed so that one can't drive away; a car must always be able to drive away and cars stay out of each other in alleys too. The diagnosis and what was tried are in `docs/lobbies.md`. Lobby simulation: a `LOBBY_VERSION` bump

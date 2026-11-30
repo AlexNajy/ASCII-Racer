@@ -596,3 +596,11 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
 - Known cost, in the notes: at 3 frames a second a resync right after the join now replaces more inputs than before (90 against 45) while the lead is taken again.
 - Not proven until CI runs: Chrome on x64 with the stack on the same CPUs. No Mac run of the browser tests after the last repair (they passed before it).
 - Next: CI on pull request #22, merge, then step 20 on a new branch from `main`.
+
+## 2026-11-30: step 19 merged; step 20, page title, description, social preview image, favicon
+
+- Pull request #22 (step 19, lobbies) went green on the third try and is merged; the deploy to GitHub Pages succeeded. In CI the mesh test's pages drew at 31 to 32 frames a second (round trips 41 to 67 ms) and the race browser test ran there for the first time and passed (25 frames a second, round trips 50 to 211 ms, 31 of 5160 and 83 of 4790 of the guests' inputs replaced through the first race).
+- Step 20 started on branch `release`. First sub-step built by a builder (sonnet): `index.html` has the description, theme colour, Open Graph and Twitter card tags with absolute addresses (`SITE_URL` in `vite.config.ts`, put in by a small plugin); `public/favicon.svg` (a yellow block `d` on black); `public/preview.png` (1200 × 630, 114 KB, the real menu in glyph mode with `DRIFTLE` across the top), remade by `npm run preview-image` (`scripts/preview.mjs`) to the same bytes. Nothing in `src/` changed.
+- Review: `pass`, three small fixes after it (the script's usage named the wrong command and didn't reject bad numbers; the alt text). Checked by the lead: `npm run check` (1170 tests), 80 shots byte-identical, the built page's tags, the picture looked at.
+- Weak spots: the city behind the menu in the preview reads as a dense mass of glyphs, not as a street at night; no PNG favicon (Safari and older iOS ignore SVG ones). No real link card has been fetched yet: that needs this deployed.
+- Next: "Performance pass".

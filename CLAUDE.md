@@ -21,6 +21,7 @@ The night setting is the core of the look: darkness becomes empty cells, light b
 - `npm run backend:start` — start the local Supabase stack (Docker), serving the Edge Functions too. `npm run backend:test` — everything backend from a clean checkout: the database tests, the functions' tests, lobby presence over Realtime, the peer mesh and a lobby race in real browsers. `npm run backend:stop` — stop it. Not part of `check`; CI's `backend` job runs it on pull requests. Details in `docs/backend.md`.
 - Merges to `main` go through `.github/workflows/deploy.yml`: the backend deploys first, then the site is built and published to GitHub Pages (https://alexnajy.github.io/ASCII-Racer/), only if the backend succeeded. Without the repository secrets the backend steps skip. `ci.yml` covers pull requests. Details in `docs/backend.md`.
 - `npm run shots` — builds, serves `dist/` and saves glyph mode pictures from fixed spots to `shots/` (git-ignored) with headless Chrome. `npm run shots -- houses park` takes only those, `--seed N` another city. Not part of `check`. The spots and the URL parameters are in `docs/dev.md`.
+- `npm run preview-image` — remakes the social preview image `public/preview.png` (checked in) from the real menu with headless Chrome. Not part of `check`. Details in `docs/dev.md`.
 
 ## Architecture
 
