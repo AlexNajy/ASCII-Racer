@@ -10,6 +10,7 @@
     "test": "vitest run",
     "check": "tsc && npm test && vite build",
     "shots": "node scripts/shots.mjs",
+    "perf": "node scripts/perf.mjs",
     "preview-image": "node scripts/preview.mjs",
     "drive": "node --disable-warning=ExperimentalWarning scripts/drive.ts",
     "backend:start": "supabase start",

@@ -56,6 +56,8 @@ import { ownCarShown, watchCamera, watchText } from './app/lobbyWatch.ts';
 import { CarCorrections, CarMeshCache, otherCars, type OtherCar } from './render/otherCars.ts';
 import { NameLabels, nameOccluders, placeLabels, tagColor, type NameTag, type PlacedLabel } from './hud/nameLabels.ts';
 import { meshDebug } from './dev/meshDebug.ts';
+import { PerfProbe } from './dev/perfProbe.ts';
+import { createDriver, driverInput, type DriverState } from './game/driver.ts';
 import { PeerMesh, type PeerLink } from './app/peerMesh.ts';
 import { browserConnections, webRtcAvailable } from './app/peerMeshBrowser.ts';
 import { lobbyVersionKey } from './game/lobbyVersion.ts';
@@ -464,6 +466,7 @@ const carSettings: CarSettings = { ...DEFAULT_CAR_SETTINGS };
 const chaseSettings: ChaseCameraSettings = { ...DEFAULT_CHASE_CAMERA_SETTINGS };
 
 const urlParams = parseUrlParams(window.location.search);
+const probe = urlParams.perf ? new PerfProbe(gl) : null;
 // Shots pin the clock: next= seconds (SHOT_NEXT_SECONDS without it) before the day after day= (day 0 without it).
 const SHOT_NEXT_SECONDS = 5 * 3600 + 12 * 60 + 44;
 const pinnedNow = urlParams.shot ? DAILY_EPOCH + ((urlParams.day ?? 0) + 1) * MS_PER_DAY - (urlParams.next ?? SHOT_NEXT_SECONDS) * 1000 : null;
@@ -802,7 +805,9 @@ function asciiPasses(view: Mat4, tick: number, crtImage: ColorTarget | null) {
   gl!.uniform1i(resolveSupersampleLocation, settings.supersample);
   gl!.uniform1f(resolveCoverageDimmingLocation, settings.coverageDimming);
   gl!.bindVertexArray(fullscreenVao);
+  probe?.gpuPass('resolve');
   gl!.drawArrays(gl!.TRIANGLES, 0, 3);
+  probe?.gpuPass('ascii');
 
   gl!.bindFramebuffer(gl!.FRAMEBUFFER, crtImage ? crtImage.framebuffer : null);
   gl!.viewport(0, 0, canvas.width, canvas.height);
@@ -1719,12 +1724,48 @@ function checkReplay(race: Race, car: Car) {
   );
 }
 
+// autodrive=1: the test driver drives every single-player race (never stored: the parameter keeps the daily's try out of storage).
+// Steering is tapped as on a keyboard (as driveRace's keys), so every input is one the input log takes.
+const AUTODRIVE_STEER_THRESHOLD = 0.5;
+let autodriver: { race: Race; state: DriverState; steerLeft: number } | null = null;
+function raceInput() {
+  if (!urlParams.autodrive || !world.race) return readCarInput();
+  if (autodriver?.race !== world.race) autodriver = { race: world.race, state: createDriver(), steerLeft: 0 };
+  const input = driverInput(world, autodriver.state);
+  autodriver.steerLeft += input.steer;
+  const steer = autodriver.steerLeft >= AUTODRIVE_STEER_THRESHOLD ? 1 : autodriver.steerLeft <= -AUTODRIVE_STEER_THRESHOLD ? -1 : 0;
+  autodriver.steerLeft -= steer;
+  return { ...input, steer };
+}
+if (probe) {
+  Object.assign(window, {
+    perfProbe: {
+      take: () => probe.take(),
+      state: () => ({
+        kind: gameState.kind,
+        phase: shownRace()?.phase ?? null,
+        speed: Math.hypot(world.car.velocityX, world.car.velocityZ),
+        particles: particles.list.length,
+        grid: [hud.columns, hud.rows],
+        scene: [scene.width, scene.height],
+        lobby: lobbyLink ? { slot: lobbyLink.ownSlot(), guest: lobbyLink.net instanceof LobbyGuest, stats: structuredClone(lobbyLink.net.stats) } : null,
+      }),
+    },
+  });
+}
+
 // Larger than needed up close, so the depth buffer keeps precision for curbs and markings far away.
 const NEAR_PLANE = 0.5;
 // Never moved back: the first frame after a long task can carry a time from before it.
 let previousTimeMs = performance.now();
 
 function frame(timeMs: number) {
+  probe?.begin();
+  drawFrame(timeMs);
+  probe?.end();
+}
+
+function drawFrame(timeMs: number) {
   requestAnimationFrame(frame);
   // The previous frame was drawn completely, with the glyph atlas built before the loop started.
   if (urlParams.shot && framesDrawn > 0) canvas.dataset.ready = 'true';
@@ -1733,6 +1774,7 @@ function frame(timeMs: number) {
   previousTimeMs = Math.max(previousTimeMs, timeMs);
   updateLobby();
   lobbyLink?.pump('frame');
+  probe?.lap('lobby');
   // A lobby race newly shown: every car jumped to the grid, so nothing is smoothed and the camera cuts behind the car.
   if (raceStarts.seen(lobbyShown()?.world.state.race ?? null)) {
     carCorrections.clear();
@@ -1750,7 +1792,8 @@ function frame(timeMs: number) {
       world.tick++;
       return;
     }
-    carInput = settings.movement === Movement.Car && gameState.kind === 'race' ? readCarInput() : NO_INPUT;
+    carInput = settings.movement === Movement.Car && gameState.kind === 'race' ? raceInput() : NO_INPUT;
+    probe?.tick();
     const reading = world.race?.phase === 'running' ? world.race : null;
     const { impact, race: raceEvent } = stepWorld(world, carInput);
     observeRace(raceCues, world.race, world.tick, raceEvent);
@@ -1782,6 +1825,7 @@ function frame(timeMs: number) {
     const next = afterTick(gameState, world.race, world.tick);
     if (next !== gameState) setGameState(next);
   });
+  probe?.lap('simulation');
   // Nothing is kept for later: a cue while the context is not running or the tab is hidden is dropped.
   const frameRace = shownRace();
   observeRace(raceCues, frameRace, shownTick(), null);
@@ -1828,6 +1872,7 @@ function frame(timeMs: number) {
   } else {
     fovBoost = updateChaseCamera(camera, chase, drawnCar, world.carSettings, chaseSettings, world.colliders, dt);
   }
+  probe?.lap('update');
   // The countdown holds the car and reads no input, so the engine idles through it.
   const pedalsRead = (gameState.kind === 'race' || gameState.kind === 'lobby') && frameRace?.phase !== 'countdown';
   engineInput.speed = engineSpeed(drawnCar);
@@ -1856,6 +1901,7 @@ function frame(timeMs: number) {
   for (let slot = 0; slot < otherThrottles.length; slot++) otherThrottles[slot] = 0;
   for (const voice of carVoiceFrames) otherThrottles[voice.slot] = voice.throttle;
   carVoices.update(carVoiceFrames, listenerPose(camera), lobby ? lobby.world.carSettings.topSpeed : 0, engineHeard(gameState, world.race !== null));
+  probe?.lap('audio');
 
   giveUpOnScreen = false;
   // The HUD's panels this frame, which the other players' names keep clear of; null when no names are drawn.
@@ -1929,6 +1975,7 @@ function frame(timeMs: number) {
     loadPending = true;
     setTimeout(finishLoading);
   }
+  probe?.lap('text');
   const [cameraX, cameraY, cameraZ] = camera.position;
   const degrees = (radians: number) => Math.round((radians * 180) / Math.PI);
   devMenu.setInfo(
@@ -1938,6 +1985,7 @@ function frame(timeMs: number) {
       `  ${(Math.hypot(car.velocityX, car.velocityZ) * 3.6).toFixed(0)} km/h${car.drifting ? '  DRIFT' : ''}  traction ${car.traction.toFixed(2)}` +
       `\ninput throttle ${carInput.throttle}  brake ${carInput.brake}  steer ${carInput.steer}  drift ${carInput.drift}`,
   );
+  probe?.lap('devInfo');
 
   const crtImage = updateGlyphImage(settings.renderMode === RenderMode.CrtGlyphs);
   // Full resolution and normals skip the ASCII pass and draw the scene straight to the screen.
@@ -1948,6 +1996,7 @@ function frame(timeMs: number) {
   gl!.viewport(0, 0, target.width, target.height);
   gl!.enable(gl!.DEPTH_TEST);
   gl!.clearColor(background[0], background[1], background[2], 0);
+  probe?.gpuPass('scene');
   gl!.clear(gl!.COLOR_BUFFER_BIT | gl!.DEPTH_BUFFER_BIT);
 
   gl!.useProgram(program);
@@ -2041,6 +2090,7 @@ function frame(timeMs: number) {
     gl!.bindVertexArray(particleVao);
     gl!.drawArrays(gl!.POINTS, 0, particleCount);
   }
+  probe?.lap('scene');
   // The names over the other cars, projected with this frame's camera into the text layer.
   drawnLabels = [];
   if (hudRects) {
@@ -2049,8 +2099,10 @@ function frame(timeMs: number) {
     drawnLabels = placeLabels(tags, labelView, nameOccluders(world.colliders), hudRects);
     nameLabels.draw(hud, drawnLabels, hudRects);
   }
+  probe?.lap('labels');
   if (fullResolution) return;
 
   asciiPasses(view, world.tick, crtImage);
+  probe?.lap('ascii');
 }
 requestAnimationFrame(frame);

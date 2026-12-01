@@ -269,13 +269,15 @@ export function collideCar(car: Car, fromX: number, fromZ: number, colliders: Co
   const endZ = car.z;
   const moveX = endX - fromX;
   const moveZ = endZ - fromZ;
-  const nearby = colliders.filter(
-    ({ rect }) =>
-      rect.maxX > Math.min(fromX, endX) - NEARBY_MARGIN &&
-      rect.minX < Math.max(fromX, endX) + NEARBY_MARGIN &&
-      rect.maxZ > Math.min(fromZ, endZ) - NEARBY_MARGIN &&
-      rect.minZ < Math.max(fromZ, endZ) + NEARBY_MARGIN,
-  );
+  const lowX = Math.min(fromX, endX) - NEARBY_MARGIN;
+  const highX = Math.max(fromX, endX) + NEARBY_MARGIN;
+  const lowZ = Math.min(fromZ, endZ) - NEARBY_MARGIN;
+  const highZ = Math.max(fromZ, endZ) + NEARBY_MARGIN;
+  const nearby: Collider[] = [];
+  for (const collider of colliders) {
+    const { rect } = collider;
+    if (rect.maxX > lowX && rect.minX < highX && rect.maxZ > lowZ && rect.minZ < highZ) nearby.push(collider);
+  }
   const [forwardX, forwardZ] = forward(car.heading);
   const steps = Math.max(1, Math.ceil(hypot(moveX, moveZ) / MAX_COLLISION_STEP));
   // The pushes add up separately, so a move that hits nothing ends exactly where stepCar put it.

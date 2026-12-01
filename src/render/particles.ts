@@ -92,8 +92,14 @@ export function particleVertices(particles: Particles): number {
   const { list, vertices } = particles;
   list.forEach((p, i) => {
     const fade = 1 - p.age / p.life;
-    const [r, g, b] = p.kind.color;
-    vertices.set([...p.position, r * fade, g * fade, b * fade, p.kind.material], i * FLOATS_PER_PARTICLE);
+    const at = i * FLOATS_PER_PARTICLE;
+    vertices[at] = p.position[0];
+    vertices[at + 1] = p.position[1];
+    vertices[at + 2] = p.position[2];
+    vertices[at + 3] = p.kind.color[0] * fade;
+    vertices[at + 4] = p.kind.color[1] * fade;
+    vertices[at + 5] = p.kind.color[2] * fade;
+    vertices[at + 6] = p.kind.material;
   });
   return list.length;
 }

@@ -5,7 +5,7 @@ import { CELL_WIDTH_MAX, CELL_WIDTH_MIN } from './menu.ts';
 
 describe('parseUrlParams', () => {
   it('is a no-op without parameters', () => {
-    expect(parseUrlParams('')).toEqual({ seed: null, blocks: null, day: null, renderMode: null, camera: null, tick: null, shot: false, drive: false, replay: false, hud: null, cellWidth: null, race: true, gate: null, car: null, state: 'menu', dnf: false, next: null, giveUp: false, board: null, entry: null, edit: null, joinStatus: null, members: null, lobbyRace: null, guest: false, ask: false, lobbyEdit: false, noCity: false, shape: null, color: null, lobbyDebug: false, audioDebug: false, dailyStorage: true });
+    expect(parseUrlParams('')).toEqual({ seed: null, blocks: null, day: null, renderMode: null, camera: null, tick: null, shot: false, drive: false, replay: false, hud: null, cellWidth: null, race: true, gate: null, car: null, state: 'menu', dnf: false, next: null, giveUp: false, board: null, entry: null, edit: null, joinStatus: null, members: null, lobbyRace: null, guest: false, ask: false, lobbyEdit: false, noCity: false, shape: null, color: null, lobbyDebug: false, audioDebug: false, dailyStorage: true, perf: false, autodrive: false });
   });
 
   it('reads blocks as a whole number from 3 to 14, never with a daily state', () => {
@@ -14,6 +14,13 @@ describe('parseUrlParams', () => {
     expect(() => parseUrlParams('?state=daily&day=3&shot&blocks=6')).toThrow();
   });
 
+  it('reads perf=1, which only measures, and autodrive=1, which keeps the daily try out of storage', () => {
+    expect(parseUrlParams('?perf=1').perf).toBe(true);
+    expect(parseUrlParams('?perf=1').dailyStorage).toBe(true);
+    expect(parseUrlParams('?autodrive=1&state=race&seed=1').autodrive).toBe(true);
+    expect(parseUrlParams('?autodrive=1').dailyStorage).toBe(false);
+    for (const bad of ['perf=0', 'perf=', 'perf=yes', 'autodrive=0', 'autodrive=', 'autodrive=yes']) expect(() => parseUrlParams(`?${bad}`), bad).toThrow();
+  });
   it('reads nocity=1 alone', () => {
     expect(parseUrlParams('?nocity=1').noCity).toBe(true);
     expect(parseUrlParams('?state=lobby&nocity=1&lobby=debug').noCity).toBe(true);

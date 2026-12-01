@@ -83,22 +83,28 @@ export function pushOutOfColliders(position: Vec3, radius: number, colliders: Co
 // Colliders are boxes from the ground (y 0) up to `top`. Ones the segment starts inside are skipped.
 export function segmentHit(from: Vec3, to: Vec3, colliders: Collider[]): number {
   let nearest = 1;
+  const lowX = Math.min(from[0], to[0]);
+  const highX = Math.max(from[0], to[0]);
+  const lowZ = Math.min(from[2], to[2]);
+  const highZ = Math.max(from[2], to[2]);
   for (const { rect, top } of colliders) {
+    // A box wholly to one side of the segment can't be hit (the slab test below would say so too).
+    if (rect.maxX < lowX || rect.minX > highX || rect.maxZ < lowZ || rect.minZ > highZ) continue;
     // Slab test: on each axis the segment is between the box's two faces for one stretch of t;
     // it is inside the box where all three stretches overlap.
     let enter = 0;
     let exit = nearest;
-    const mins = [rect.minX, 0, rect.minZ];
-    const maxes = [rect.maxX, top, rect.maxZ];
     for (let axis = 0; axis < 3 && enter <= exit; axis++) {
+      const min = axis === 0 ? rect.minX : axis === 1 ? 0 : rect.minZ;
+      const max = axis === 0 ? rect.maxX : axis === 1 ? top : rect.maxZ;
       const start = from[axis];
       const delta = to[axis] - start;
       if (delta === 0) {
-        if (start < mins[axis] || start > maxes[axis]) exit = -1;
+        if (start < min || start > max) exit = -1;
         continue;
       }
-      const t1 = (mins[axis] - start) / delta;
-      const t2 = (maxes[axis] - start) / delta;
+      const t1 = (min - start) / delta;
+      const t2 = (max - start) / delta;
       enter = Math.max(enter, Math.min(t1, t2));
       exit = Math.min(exit, Math.max(t1, t2));
     }

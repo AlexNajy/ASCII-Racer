@@ -204,7 +204,7 @@ npm run backend:stop   # stop it
   - [x] Positional sound for other cars (`PannerNode`)
 - [ ] **20. Release**
   - [x] Page title, description, social preview image, favicon
-  - [ ] Performance pass: 60 fps at default settings, first load size and time
+  - [x] Performance pass: 60 fps at default settings, first load size and time
   - [ ] Narrow gaps: a car steering in a gap barely wider than itself sinks into the buildings beside it and can come out the other side (collisions never turn the car); a car must never end up inside a building. Single-player physics: needs a simulation version bump and new reference values, deployed with the server
   - [ ] Alley locks (after Narrow gaps): two cars meeting in a 4 m alley or alley crossing of a mid-density block can end up to 1 m inside each other for 20 s and jammed so that one can't drive away; a car must always be able to drive away and cars stay out of each other in alleys too. The diagnosis and what was tried are in `docs/lobbies.md`. Lobby simulation: a `LOBBY_VERSION` bump
   - [ ] Crash effects on predicted ticks: a guest's debris and thuds at the moment its screen shows the crash, instead of late by the prediction horizon (0.15 s on a near link, 0.4 s at 150 ms one way)
