@@ -20,6 +20,7 @@ export function simulationFingerprint(): number {
 // One entry per version, kept as history. A fingerprint is never reused: a bump without a change is refused.
 const SIMULATION_FINGERPRINTS: Record<number, number> = {
   1: 3556499534,
+  2: 2853429924,
 };
 
 describe('simulation version', () => {

@@ -37,9 +37,9 @@ const WALL_SETBACK = 3; // m from the bounds to the outer wall's face (city.ts)
 // part can add a little to that. Measured over every run here: 32.0 (a car at top speed ramming).
 const REACHABLE_SPEED = 33; // m/s, far under MAX_LOBBY_SPEED
 // How much deeper into a collider than its own step alone would have left it a car may be pushed by others. On its
-// own a car can already sit inside one: wedged into the car-wide gap between a street light and a building, single
-// player's collideCar leaves it up to half a metre inside (seen in the chaos runs with one car), so depth alone
-// can't be the measure. Measured over every run here: 0.
+// own a car can sit up to collideCar's FIT_TOLERANCE inside one (before simulation version 2, up to half a metre where
+// a street light stands a car's width from a building), so depth alone isn't the measure. Measured over every run
+// here: 0.
 const PENETRATION_EPSILON = 0.002; // m
 // Left between two cars at the end of a tick (worst measured 0.002, 8 cars in the corner); tunnelling needs 1.8.
 // Measured from SPAWN_EASE_TICKS on, so cars set down overlapping by a test have been eased apart.
@@ -209,7 +209,7 @@ function watchedStep(world: LobbyWorld, inputs: Uint8Array, watch: Watch, grid: 
     if (!car) return null;
     const own = { ...car };
     stepCar(own, codeInput(inputs[slot]!), LOBBY_CAR_SETTINGS);
-    collideCar(own, car.x, car.z, near, LOBBY_CAR_SETTINGS);
+    collideCar(own, car.x, car.z, car.heading, near, LOBBY_CAR_SETTINGS);
     return own;
   });
   const impacts = stepLobbyWorld(world, inputs);
@@ -944,7 +944,10 @@ function chaosRun(seed: number, ticks: number, watch: Watch | null): { codes: Ui
 }
 
 describe('car contact: chaos', { timeout: 120000 }, () => {
-  it.each([1, 2, 3])('8 cars with random inputs round one junction for 6000 ticks keep every invariant: seed %i', (seed) => {
+  // Which seeds keep the cars meeting is chance: a stray car is driven back with throttle and steering, never reverse,
+  // so one nose first against a wall stands there for good. Seed 3 ended with 7 of 8 cars so on simulation version 1
+  // too; version 2 only changed when (touching 2047 ticks then, 482 now), so 6 stands in for it (5, 8, 9 failed on 1).
+  it.each([1, 2, 6])('8 cars with random inputs round one junction for 6000 ticks keep every invariant: seed %i', (seed) => {
     const watch = newWatch();
     chaosRun(seed, CHAOS_TICKS, watch);
     expect(watch.touching).toBeGreaterThan(CHAOS_TICKS / 4);

@@ -66,6 +66,7 @@ const LOBBY_FINGERPRINTS: Record<number, number> = {
   1: 2733033796,
   2: 389571738,
   3: 2547896472,
+  4: 1300320881,
 };
 
 describe('lobby version', () => {

@@ -331,7 +331,7 @@ export function resolveCarContacts(
       const car = cars[i]!;
       const pushedX = car.x;
       const pushedZ = car.z;
-      const wall = collideCar(car, fromX[i]!, fromZ[i]!, nearbyColliders(i, colliders, fromX[i]!, fromZ[i]!, car.x, car.z), settings);
+      const wall = collideCar(car, fromX[i]!, fromZ[i]!, car.heading, nearbyColliders(i, colliders, fromX[i]!, fromZ[i]!, car.x, car.z), settings);
       if (wall) harder(impacts, i, wall.speed, wall.normalX, wall.normalZ);
       const backX = car.x - pushedX;
       const backZ = car.z - pushedZ;
