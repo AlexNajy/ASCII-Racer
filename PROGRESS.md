@@ -685,3 +685,11 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
 - The lead loaded the live page (https://alexnajy.github.io/ASCII-Racer/) in headless Chrome with every request to other hosts blocked: title `driftle`, the menu drawn over the city, no console error; the favicon and the preview image answer.
 - Nothing unblocked is left in the roadmap. Step 20's box stays unticked for "Crash effects on predicted ticks", blocked on the owner's answer. The list of open questions for the owner is in the entry above.
 - This entry is on `release` only, one commit ahead of `main`.
+
+## 2026-12-02: improvement rounds set up (the owner's request)
+
+- The owner asked that `/go` with an empty roadmap looks for things to improve in every area and builds them, instead of stopping.
+- New: a read-only `scout` agent (`.claude/agents/scout.md`); "Improvement rounds" in `CLAUDE.md` (scouts per area in parallel, the lead checks and sorts every finding, the ones to build become the next roadmap step `N. Improvements K` of at most 8 sub-steps on a branch `improvements-K`, built and merged the usual way, then the next round); `docs/improvements.md`, the rounds' memory of what was found and not built (seeded with the open questions for the owner, two known items for a later round, and what was never checked).
+- The Stop hook now sends the lead into a round when no unblocked sub-step is left, until a round's triage leaves nothing to build (`.claude/go.dry`, removed by every `/go`). Checked by running the hook in each state: inactive, sub-steps left, none left, paused, dry.
+- The rule "when every step is ticked: play through every mode, then stop" is replaced by the rounds.
+- Next: `/go` on `main` starts round 1.

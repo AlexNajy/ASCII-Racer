@@ -68,6 +68,7 @@ The notes on how each part works today (files, constants, measured numbers, what
 | `docs/backend.md` | `supabase/`: tables, row level security, database functions, Edge Functions and their tests; the local stack and `backend:*` commands; the deploy workflow and CI |
 | `docs/lobbies.md` | lobby settings and codes, the create and join screens, presence (`LobbySession`), the peer mesh (WebRTC), the lobby world, car against car contact, `LOBBY_VERSION`, the lobby simulation over the links (`lobbyNet`), other players' cars on screen |
 | `docs/dev.md` | URL parameters, `npm run shots` and its spots |
+| `docs/improvements.md` | what improvement rounds found and did not build: left with the reason, waiting for a later round, waiting for the owner; what no round has been able to check |
 | `docs/performance.md` | `npm run perf` (frames, GPU time, garbage, first load, a real lobby), the probe (`perf=1`) and `autodrive=1`, the budgets, measured numbers before and after, what was tried, what needs the owner |
 
 This file is loaded into every session and every subagent and has a size limit (150 000 characters; it was over it on 2026-11-29, which is why the notes moved). Keep it under 30 000: a new subsystem gets a row in the table and its notes in a `docs/` file, never a paragraph here.
@@ -125,7 +126,7 @@ For each sub-step, in roadmap order (first unticked, unblocked sub-step of the f
 4. Tick the sub-step, update the notes in the matching `docs/` file if how something works changed (not in this file, which stays a short index), add the entry to `PROGRESS.md`, commit, push.
 5. When every sub-step of a step is ticked: tick the step, open the pull request (`Step N: Name`, a few bullets of what was built and how it was checked), wait for CI, merge with a merge commit, keep the branch, start the next step's branch from `main`.
 
-While `.claude/go.active` exists (made by `/go`, removed by `/stop`) a Stop hook (`.claude/hooks/keep-going.sh`) counts the unticked, unblocked sub-steps and sends you back to work if any remain. When you have to end a turn anyway (waiting for a background subagent, or the owner wants you to hold), `touch .claude/go.pause` first and remove it when you resume. After the context is summarised, another hook prints the end of `PROGRESS.md`.
+While `.claude/go.active` exists (made by `/go`, removed by `/stop`) a Stop hook (`.claude/hooks/keep-going.sh`) counts the unticked, unblocked sub-steps and sends you back to work if any remain; with none left it sends you into an improvement round (below), until a round finds nothing to build (`.claude/go.dry`). When you have to end a turn anyway (waiting for a background subagent, or the owner wants you to hold), `touch .claude/go.pause` first and remove it when you resume. After the context is summarised, another hook prints the end of `PROGRESS.md`.
 
 Other rules:
 
@@ -134,7 +135,32 @@ Other rules:
 - A decision the spec doesn't cover: pick the simplest thing, add a line to "Decisions made along the way" in `SPEC.md`.
 - A bug found on the way: fix it if small, otherwise add a sub-step.
 - Things tried and dropped are written down in the matching `docs/` file with the reason.
-- When every step is ticked: play through every mode against `SPEC.md` (headless runs, screenshots), fix what turns up, then stop and say so.
+- When no unticked, unblocked sub-step is left: start an improvement round.
+
+### Improvement rounds
+
+With nothing left in the roadmap the lead does not stop: it has the game looked through, writes what is worth doing into the roadmap and builds it like any other step. One round:
+
+1. Base: `main` checked out and pulled, tree clean, `npm run check` green, `npm run shots` taken so there are pictures to look at.
+2. Scouts: one `scout` subagent (`.claude/agents/scout.md`, read-only) per area, in parallel, each with a standalone brief naming the area, its files and notes, and a scratchpad folder:
+   - simulation and game logic (`src/game/`, `src/math/`)
+   - rendering and the look in glyph mode (shaders, `src/render/`, the shots)
+   - screens, text and flow (`src/app/`, `src/hud/`), played from the production build with real keys
+   - lobbies and netcode
+   - the backend and everything untrusted (`supabase/`, stored JSON, URL parameters, peers)
+   - sound
+   - code health (tests, dead code, duplication, `docs/` notes that are no longer true, scripts, CI)
+   - performance and first load
+
+   `dist/` and `shots/` are shared: scouts that have to build, play the game or take pictures get that permission in their brief and run one after another; the rest only read. Anything played uses the local stack, never the hosted project.
+3. Triage: a scout's finding is a claim. The lead checks each one itself (reads the code, runs the probe, looks at the picture) and sorts it:
+   - build: a defect against `SPEC.md` or the rules in this file, something a player stumbles on, or weak ground worth its cost;
+   - leave, with the reason;
+   - the owner's: a new feature, a change to a decision in `SPEC.md`, anything under "Not in the game", a matter of taste about the look or feel, a simulation change that isn't a bug a player can hit.
+
+   Left and owner's findings go into `docs/improvements.md`, so the next round doesn't raise them again.
+4. Roadmap: the findings to build become the next step in `README.md`, `**N. Improvements K**`, at most 8 sub-steps (`ROUND_SIZE`), most valuable first, each saying what is wrong and what done means. The rest wait in `docs/improvements.md` for the next round. Simulation changes of one round share one version bump. Branch `improvements-K` from `main`, then the usual loop: builder, reviewer, the lead's own check, tick, commit, push, pull request `Step N: Improvements K`, merge.
+5. Then the next round. A round whose triage leaves nothing to build ends the loop: `touch .claude/go.dry`, say so in `PROGRESS.md`, stop and tell the owner. `/go` removes `go.dry`, so every `/go` looks at least once.
 
 ### When the owner speaks
 
