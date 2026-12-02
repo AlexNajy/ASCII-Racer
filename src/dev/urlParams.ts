@@ -4,7 +4,7 @@ import { LOBBY_ROWS, SEED_DIGITS } from '../app/createLobbyMenu.ts';
 import { GARAGE_ROWS } from '../app/garageMenu.ts';
 import { codeCharacter, JOIN_STATUSES, type JoinStatus } from '../app/joinLobbyMenu.ts';
 import { LOBBY_CODE_LENGTH } from '../game/lobbyCode.ts';
-import { MAX_PLAYERS } from '../game/lobbySettings.ts';
+import { LOBBY_BLOCKS, MAX_PLAYERS } from '../game/lobbySettings.ts';
 import { MENU_ENTRIES } from '../app/mainMenu.ts';
 import { NICKNAME_MAX, nicknameCharacter } from '../app/settings.ts';
 import { SETTINGS_ROWS } from '../app/settingsMenu.ts';
@@ -48,6 +48,8 @@ export interface UrlParams {
   lobbyDebug: boolean; // lobby=debug: window.lobbyDebug() gives the game state, the lobby session's view and the peer mesh's links and test counts, window.lobbyMeshDebug its test hooks, for headless checks
   audioDebug: boolean; // audio=debug: window.audioDebug.stats() reads the audio graph (state, master gain, nodes, level)
   dailyStorage: boolean; // whether this load may read and write the daily's try in storage (dailyStorageAllowed)
+  perf: boolean; // perf=1: window.perfProbe times each frame's parts and GPU passes, for npm run perf
+  autodrive: boolean; // autodrive=1: the test driver drives every race instead of the keys
 }
 
 // The game states, plus the daily's race (the race state of the daily mode).
@@ -71,7 +73,7 @@ const DAILY_STATES: readonly UrlState[] = ['preRace', 'dailyRace', 'dailyResults
 // Parameters that change what a race does or which clock it reads (shot and tick pin the clock), or that show a
 // daily screen without its stored try. With any of them present the daily's try lives in memory only, so nothing
 // practised or made up on such a load is ever kept.
-export const DAILY_STORAGE_BLOCKERS = ['gate', 'car', 'tick', 'shot', 'drive', 'dnf', 'giveup', 'next', 'board'] as const;
+export const DAILY_STORAGE_BLOCKERS = ['gate', 'car', 'tick', 'shot', 'drive', 'dnf', 'giveup', 'next', 'board', 'autodrive'] as const;
 const DAILY_URL_STATES = Object.keys(URL_STATES).filter((name) => DAILY_STATES.includes(URL_STATES[name]));
 
 export function dailyStorageAllowed(search: string): boolean {
@@ -90,6 +92,18 @@ function number(name: string, value: string): number {
   const parsed = Number(value);
   if (value.trim() === '' || !Number.isFinite(parsed)) throw new Error(`URL parameter ${name}: "${value}" is not a number`);
   return parsed;
+}
+
+// The page's parameters: a malformed one (a mistyped or edited link) starts the game as if there were none, with the
+// reason given to `warn`, instead of a black page. A load whose parameters would have kept the daily's try out of
+// storage still does.
+export function readUrlParams(search: string, warn: (message: string) => void): UrlParams {
+  try {
+    return parseUrlParams(search);
+  } catch (error) {
+    warn(`${(error as Error).message}; starting without URL parameters`);
+    return { ...parseUrlParams(''), dailyStorage: dailyStorageAllowed(search) };
+  }
 }
 
 export function parseUrlParams(search: string): UrlParams {
@@ -123,6 +137,8 @@ export function parseUrlParams(search: string): UrlParams {
   const ask = query.get('ask');
   const lobbyEdit = query.get('lobbyedit');
   const noCity = query.get('nocity');
+  const perf = query.get('perf');
+  const autodrive = query.get('autodrive');
 
   let renderMode: RenderMode | null = null;
   if (mode !== null) {
@@ -219,10 +235,16 @@ export function parseUrlParams(search: string): UrlParams {
   if (lobbyRace !== null && (state !== 'lobby' || tick === null || !SAMPLE_RACE_KINDS.includes(lobbyRace as SampleRaceKind))) {
     throw new Error(`URL parameter lobbyrace: needs state=lobby, tick= and one of ${SAMPLE_RACE_KINDS.join(', ')}`);
   }
+  // A held lobby race needs a city that holds a lobby route: blocks= absent or one of the lobby sizes.
+  if (lobbyRace !== null && blocksNumber !== null && !Object.values(LOBBY_BLOCKS).includes(blocksNumber)) {
+    throw new Error(`URL parameter lobbyrace: blocks= must be absent or a lobby size (${Object.values(LOBBY_BLOCKS).join(', ')})`);
+  }
   if (guest !== null && (guest !== '1' || state !== 'lobby' || membersNumber === null || membersNumber < 2)) throw new Error('URL parameter guest: only guest=1, with state=lobby and members= of 2 or more');
   if (ask !== null && (ask !== '1' || guest !== null || (lobbyRace !== 'countdown' && lobbyRace !== 'racing'))) throw new Error('URL parameter ask: only ask=1, with lobbyrace=countdown or racing and not guest');
   if (lobbyEdit !== null && (lobbyEdit !== '1' || state !== 'lobby' || guest !== null || ask !== null)) throw new Error('URL parameter lobbyedit: only lobbyedit=1, with state=lobby, not guest or ask');
   if (noCity !== null && noCity !== '1') throw new Error('URL parameter nocity: only nocity=1');
+  if (perf !== null && perf !== '1') throw new Error('URL parameter perf: only perf=1');
+  if (autodrive !== null && autodrive !== '1') throw new Error('URL parameter autodrive: only autodrive=1');
 
   const urlState = state === null ? 'menu' : URL_STATES[state];
   const daily = DAILY_STATES.includes(urlState);
@@ -238,6 +260,7 @@ export function parseUrlParams(search: string): UrlParams {
   if (boardNumber !== null && (urlState !== 'dailyResults' || !Number.isInteger(boardNumber) || boardNumber < 0 || boardNumber > MAX_URL_BOARD)) {
     throw new Error(`URL parameter board: needs state=dailyresults and a whole number of runs, 0 to ${MAX_URL_BOARD}`);
   }
+  if (boardNumber === 0 && dnf === null) throw new Error('URL parameter board: a finished run is on the board, so board=0 needs dnf=1');
 
   if (audio !== null && audio !== 'debug') throw new Error(`URL parameter audio: "${audio}" is not debug`);
   if (lobby !== null && lobby !== 'debug') throw new Error(`URL parameter lobby: "${lobby}" is not debug`);
@@ -287,5 +310,7 @@ export function parseUrlParams(search: string): UrlParams {
     lobbyDebug: lobby === 'debug',
     audioDebug: audio === 'debug',
     dailyStorage: dailyStorageAllowed(search),
+    perf: perf === '1',
+    autodrive: autodrive === '1',
   };
 }

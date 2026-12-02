@@ -234,7 +234,7 @@ export function stepLobbyWorld(world: LobbyWorld, inputs: LobbyInputs): (Impact 
       continue;
     }
     stepCar(car, codeInput(inputs[slot]!), carSettings);
-    impacts[slot] = collideCar(car, previous.x, previous.z, colliders, carSettings);
+    impacts[slot] = collideCar(car, previous.x, previous.z, previous.heading, colliders, carSettings);
   }
   resolveCarContacts(state.cars, previousCars, impacts, colliders, carSettings);
   // A held racer another car pushed stays standing where the push left it.

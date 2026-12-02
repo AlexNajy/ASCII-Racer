@@ -158,6 +158,8 @@ export const COLLISION_REACH = (CAR_LENGTH - CAR_WIDTH) / 2; // from the centre 
 const MAX_COLLISION_STEP = 0.1; // m
 // Pushing out of one collider can push into another; each step repeats until clear or this many passes.
 const COLLISION_PASSES = 4;
+// A step that leaves the car deeper than this inside a collider doesn't fit, so the car doesn't make it.
+export const FIT_TOLERANCE = 1e-3; // m
 // Colliders further than this from the tick's move can't be reached by the car.
 export const NEARBY_MARGIN = CAR_LENGTH; // m
 // Colliders this close are taken to touch, so a wall cut into pieces has no corners at its seams.
@@ -239,8 +241,24 @@ function faceOf(ax: number, az: number, bx: number, bz: number, rect: Rect, coll
   return [rect, nearX, nearZ];
 }
 
+// Whether the capsule centred on (x, z) is inside no collider by more than FIT_TOLERANCE.
+function fits(x: number, z: number, reachX: number, reachZ: number, colliders: Collider[]): boolean {
+  for (const { rect } of colliders) {
+    const [nearX, nearZ] = nearestOnSegment(x - reachX, z - reachZ, x + reachX, z + reachZ, rect);
+    const [outX, outZ] = pushOutOfRect(nearX, nearZ, COLLISION_RADIUS, rect);
+    const dx = outX - nearX;
+    const dz = outZ - nearZ;
+    if (dx * dx + dz * dz > FIT_TOLERANCE * FIT_TOLERANCE) return false;
+  }
+  return true;
+}
+
+// Whether pushCarOut's last call left the capsule where it fits.
+let pushedOut = true;
+
 // Moves the capsule centred on (x, z) out of the colliders. Returns the new centre.
 function pushCarOut(x: number, z: number, reachX: number, reachZ: number, colliders: Collider[]): [number, number] {
+  pushedOut = true;
   for (let pass = 0; pass < COLLISION_PASSES; pass++) {
     let pushed = false;
     for (const collider of colliders) {
@@ -257,41 +275,111 @@ function pushCarOut(x: number, z: number, reachX: number, reachZ: number, collid
       z += faceOutZ - faceZ;
       pushed = true;
     }
-    if (!pushed) break;
+    if (!pushed) return [x, z];
   }
+  // Every pass still pushed: pushes from opposite sides may be cancelling.
+  pushedOut = fits(x, z, reachX, reachZ, colliders);
   return [x, z];
 }
 
-// Resolves the tick's move from (fromX, fromZ) to where stepCar put the car. A car can't drive over anything
-// solid, however low, so `top` is ignored.
-export function collideCar(car: Car, fromX: number, fromZ: number, colliders: Collider[], settings: CarSettings): Impact | null {
-  const endX = car.x;
-  const endZ = car.z;
-  const moveX = endX - fromX;
-  const moveZ = endZ - fromZ;
-  const nearby = colliders.filter(
-    ({ rect }) =>
-      rect.maxX > Math.min(fromX, endX) - NEARBY_MARGIN &&
-      rect.minX < Math.max(fromX, endX) + NEARBY_MARGIN &&
-      rect.maxZ > Math.min(fromZ, endZ) - NEARBY_MARGIN &&
-      rect.minZ < Math.max(fromZ, endZ) + NEARBY_MARGIN,
-  );
-  const [forwardX, forwardZ] = forward(car.heading);
-  const steps = Math.max(1, Math.ceil(hypot(moveX, moveZ) / MAX_COLLISION_STEP));
+// The point `step` steps of `steps` along the move from `from` to `end`, on one axis.
+function alongMove(from: number, end: number, step: number, steps: number): number {
+  return step === steps ? end : from + ((end - from) * step) / steps;
+}
+
+// Where walkMove stopped: its push so far, and how many steps fitted.
+let walkPushX = 0;
+let walkPushZ = 0;
+
+// Walks the move in `steps` steps with the capsule along (reachX, reachZ), pushing each step clear of the colliders.
+// With `hold` it stops before the first step it can't clear. Returns the steps done.
+function walkMove(
+  fromX: number,
+  fromZ: number,
+  endX: number,
+  endZ: number,
+  steps: number,
+  reachX: number,
+  reachZ: number,
+  colliders: Collider[],
+  hold: boolean,
+): number {
   // The pushes add up separately, so a move that hits nothing ends exactly where stepCar put it.
   let pushX = 0;
   let pushZ = 0;
+  walkPushX = 0;
+  walkPushZ = 0;
   for (let step = 1; step <= steps; step++) {
-    const x = (step === steps ? endX : fromX + (moveX * step) / steps) + pushX;
-    const z = (step === steps ? endZ : fromZ + (moveZ * step) / steps) + pushZ;
-    const [outX, outZ] = pushCarOut(x, z, forwardX * COLLISION_REACH, forwardZ * COLLISION_REACH, nearby);
+    const x = alongMove(fromX, endX, step, steps) + pushX;
+    const z = alongMove(fromZ, endZ, step, steps) + pushZ;
+    const [outX, outZ] = pushCarOut(x, z, reachX, reachZ, colliders);
+    if (hold && !pushedOut) return step - 1;
     pushX += outX - x;
     pushZ += outZ - z;
+    walkPushX = pushX;
+    walkPushZ = pushZ;
+  }
+  return steps;
+}
+
+// Resolves the tick's move from (fromX, fromZ, fromHeading) to where stepCar put the car. A car can't drive over
+// anything solid, however low, so `top` is ignored. The car never ends inside anything: the move stops at the last
+// step that fits, and a turn is not made in a tick whose move it would cut short if the move gets further without it.
+export function collideCar(
+  car: Car,
+  fromX: number,
+  fromZ: number,
+  fromHeading: number,
+  colliders: Collider[],
+  settings: CarSettings,
+): Impact | null {
+  const endX = car.x;
+  const endZ = car.z;
+  const lowX = Math.min(fromX, endX) - NEARBY_MARGIN;
+  const highX = Math.max(fromX, endX) + NEARBY_MARGIN;
+  const lowZ = Math.min(fromZ, endZ) - NEARBY_MARGIN;
+  const highZ = Math.max(fromZ, endZ) + NEARBY_MARGIN;
+  const nearby: Collider[] = [];
+  for (const collider of colliders) {
+    const { rect } = collider;
+    if (rect.maxX > lowX && rect.minX < highX && rect.maxZ > lowZ && rect.minZ < highZ) nearby.push(collider);
+  }
+  const steps = Math.max(1, Math.ceil(hypot(endX - fromX, endZ - fromZ) / MAX_COLLISION_STEP));
+  let [forwardX, forwardZ] = forward(car.heading);
+  let done = walkMove(fromX, fromZ, endX, endZ, steps, forwardX * COLLISION_REACH, forwardZ * COLLISION_REACH, nearby, true);
+  if (done < steps && car.heading !== fromHeading) {
+    // The turn cut the move short: it is not made if the move gets further without it.
+    const turnedDone = done;
+    const turnedPushX = walkPushX;
+    const turnedPushZ = walkPushZ;
+    const [straightX, straightZ] = forward(fromHeading);
+    done = walkMove(fromX, fromZ, endX, endZ, steps, straightX * COLLISION_REACH, straightZ * COLLISION_REACH, nearby, true);
+    if (done > turnedDone || turnedDone === 0) {
+      car.heading = fromHeading;
+      forwardX = straightX;
+      forwardZ = straightZ;
+    } else {
+      done = turnedDone;
+      walkPushX = turnedPushX;
+      walkPushZ = turnedPushZ;
+    }
+  }
+  const reachX = forwardX * COLLISION_REACH;
+  const reachZ = forwardZ * COLLISION_REACH;
+  if (done === 0 && !fits(fromX, fromZ, reachX, reachZ, nearby)) {
+    // Only a car placed inside something starts the tick there: the walls push it out as far as they can.
+    done = walkMove(fromX, fromZ, endX, endZ, steps, reachX, reachZ, nearby, false);
+  }
+  let pushX = walkPushX;
+  let pushZ = walkPushZ;
+  if (done < steps) {
+    pushX = (done === 0 ? fromX : alongMove(fromX, endX, done, steps)) + walkPushX - endX;
+    pushZ = (done === 0 ? fromZ : alongMove(fromZ, endZ, done, steps)) + walkPushZ - endZ;
   }
   car.x = endX + pushX;
   car.z = endZ + pushZ;
 
-  // The tick's whole push points out of the wall, so it gives the wall's direction.
+  // The tick's whole push, from where stepCar put the car to where it stays, points out of the wall.
   const push = hypot(pushX, pushZ);
   if (push === 0) return null;
   const normalX = pushX / push;

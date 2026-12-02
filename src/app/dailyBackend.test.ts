@@ -376,6 +376,13 @@ describe('sending the daily run', () => {
     expect(h.record()?.sent).toEqual({ status: 'refused', reason: 'oldVersion' });
   });
 
+  it('stops asking for a reload once the page is newer than a run the server refused for its version', () => {
+    const h = harness({ record: { ...FINISHED, version: SIMULATION_VERSION - 1, sent: { status: 'refused', reason: 'versionMismatch' } } });
+    expect(h.backend.status(h.record(), DAY)).toBe('unavailable');
+    const current = { ...FINISHED, sent: { status: 'refused', reason: 'versionMismatch' } } as const;
+    expect(h.backend.status(current, DAY)).toBe('updateNeeded');
+  });
+
   it('leaves a run of a newer simulation version alone, for a newer page to send', async () => {
     const newer = { ...FINISHED, version: SIMULATION_VERSION + 1 };
     const h = harness({ record: newer });

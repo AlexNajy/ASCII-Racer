@@ -63,19 +63,43 @@ interface Cell {
 
 type Cells = Cell[][];
 
+// One set of cells per panel size, filled afresh by each call and flushed before the next, so a frame allocates none.
+const panels = new Map<number, Cells>();
+function cellsOf(width: number, height: number): Cells {
+  const key = width * 1000 + height;
+  let cells = panels.get(key);
+  if (!cells) {
+    cells = Array.from({ length: height }, () => Array.from({ length: width }, () => ({ char: ' ', color: 0, background: false })));
+    panels.set(key, cells);
+  }
+  return cells;
+}
+
 function blank(width: number, height: number): Cells {
-  return Array.from({ length: height }, () => Array.from({ length: width }, () => ({ char: ' ', color: 0, background: false })));
+  const cells = cellsOf(width, height);
+  for (const row of cells) {
+    for (const cell of row) {
+      cell.char = ' ';
+      cell.color = 0;
+      cell.background = false;
+    }
+  }
+  return cells;
 }
 
 // A +-| frame with a solid inside, like the speedometer's.
 function framed(width: number, height: number): Cells {
-  return Array.from({ length: height }, (_, y) =>
-    Array.from({ length: width }, (_, x) => {
+  const cells = cellsOf(width, height);
+  cells.forEach((row, y) =>
+    row.forEach((cell, x) => {
       const edgeX = x === 0 || x === width - 1;
       const edgeY = y === 0 || y === height - 1;
-      return { char: edgeX && edgeY ? '+' : edgeY ? '-' : edgeX ? '|' : ' ', color: FRAME_COLOR, background: true };
+      cell.char = edgeX && edgeY ? '+' : edgeY ? '-' : edgeX ? '|' : ' ';
+      cell.color = FRAME_COLOR;
+      cell.background = true;
     }),
   );
+  return cells;
 }
 
 // Text into the cells from (x, y); '#' and other non-space characters always, spaces only when `spaces`.

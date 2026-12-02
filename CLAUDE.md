@@ -18,9 +18,11 @@ The night setting is the core of the look: darkness becomes empty cells, light b
 - `npm run preview` — serve the production build locally
 - `npm test` — run the tests once (Vitest, Node environment, `src/**/*.test.ts` next to the code, plus `scripts/**/*.test.mjs`)
 - `npm run check` — type check (tests included), tests, then build; what CI runs
-- `npm run backend:start` — start the local Supabase stack (Docker), serving the Edge Functions too. `npm run backend:test` — everything backend from a clean checkout: the database tests, the functions' tests, lobby presence over Realtime, the peer mesh and a lobby race in real browsers. `npm run backend:stop` — stop it. Not part of `check`; CI's `backend` job runs it on pull requests. Details in `docs/backend.md`.
+- `npm run backend:start` — start the local Supabase stack (Docker), serving the Edge Functions too. `npm run backend:test` — everything backend from a clean checkout: the database tests, the functions' tests, lobby presence over Realtime, the peer mesh, a lobby race and the daily in real browsers. `npm run backend:stop` — stop it. Not part of `check`; CI's `backend` job runs it on pull requests. Details in `docs/backend.md`.
 - Merges to `main` go through `.github/workflows/deploy.yml`: the backend deploys first, then the site is built and published to GitHub Pages (https://alexnajy.github.io/ASCII-Racer/), only if the backend succeeded. Without the repository secrets the backend steps skip. `ci.yml` covers pull requests. Details in `docs/backend.md`.
 - `npm run shots` — builds, serves `dist/` and saves glyph mode pictures from fixed spots to `shots/` (git-ignored) with headless Chrome. `npm run shots -- houses park` takes only those, `--seed N` another city. Not part of `check`. The spots and the URL parameters are in `docs/dev.md`.
+- `npm run preview-image` — remakes the social preview image `public/preview.png` (checked in) from the real menu with headless Chrome. Not part of `check`. Details in `docs/dev.md`.
+- `npm run perf` — measures frame times and first load in Chrome on this machine's GPU. Not part of `check`. Details in `docs/performance.md`.
 
 ## Architecture
 
@@ -66,6 +68,7 @@ The notes on how each part works today (files, constants, measured numbers, what
 | `docs/backend.md` | `supabase/`: tables, row level security, database functions, Edge Functions and their tests; the local stack and `backend:*` commands; the deploy workflow and CI |
 | `docs/lobbies.md` | lobby settings and codes, the create and join screens, presence (`LobbySession`), the peer mesh (WebRTC), the lobby world, car against car contact, `LOBBY_VERSION`, the lobby simulation over the links (`lobbyNet`), other players' cars on screen |
 | `docs/dev.md` | URL parameters, `npm run shots` and its spots |
+| `docs/performance.md` | `npm run perf` (frames, GPU time, garbage, first load, a real lobby), the probe (`perf=1`) and `autodrive=1`, the budgets, measured numbers before and after, what was tried, what needs the owner |
 
 This file is loaded into every session and every subagent and has a size limit (150 000 characters; it was over it on 2026-11-29, which is why the notes moved). Keep it under 30 000: a new subsystem gets a row in the table and its notes in a `docs/` file, never a paragraph here.
 

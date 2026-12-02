@@ -1,4 +1,4 @@
-// The player's controls as the settings screen lists them; README's Controls lists the same (the dev tools are extra there).
+// The player's controls as the settings screen lists them; README's Keys lists the same.
 export interface KeyBinding {
   keys: string;
   action: string;

@@ -186,7 +186,9 @@ export class DailyBackend {
   status(record: DailyRecord | null, day: number): LeaderboardStatus {
     if (!record || record.day !== day || record.status !== 'finished') return 'unavailable';
     if (record.sent?.status === 'stored') return 'stored';
-    if (record.sent) return record.sent.reason === 'versionMismatch' ? 'updateNeeded' : 'unavailable';
+    // A run the server refused for its version needs a newer page, unless this page is newer than the run: reloaded
+    // since, the run stays unrecorded.
+    if (record.sent) return record.sent.reason === 'versionMismatch' && (record.version ?? 0) >= SIMULATION_VERSION ? 'updateNeeded' : 'unavailable';
     const pending = (this.sending || this.cancelRetry) && this.current && sameRun(this.current, record);
     return sendable(record) && pending ? 'sending' : 'unavailable';
   }

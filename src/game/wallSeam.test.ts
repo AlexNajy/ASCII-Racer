@@ -29,8 +29,9 @@ function slide(start: Car, colliders: Collider[]): Outcome {
   for (let t = 0; t < TICKS; t++) {
     const fromX = car.x;
     const fromZ = car.z;
+    const fromHeading = car.heading;
     stepCar(car, DRIFT, DEFAULT_CAR_SETTINGS);
-    const impact = collideCar(car, fromX, fromZ, colliders, DEFAULT_CAR_SETTINGS);
+    const impact = collideCar(car, fromX, fromZ, fromHeading, colliders, DEFAULT_CAR_SETTINGS);
     if (!impact) continue;
     impacts++;
     if (!first) {

@@ -35,6 +35,9 @@ export const PIN_FREEDOM = 0.5;
 export const SLIDE_HIT_SPEED = 4; // m/s
 // Capsules whose centres are this far apart along x or z can't touch, even after the passes pushed them this much closer.
 export const CONTACT_SLACK = 2; // m
+// A pair the passes leave deeper than this, and deeper than it started the tick, can't be parted (walls hold them): its
+// cars don't make the tick's move and stay where they started it.
+export const CONTACT_HOLD_FROM = 0.01; // m
 const CONTACT_RANGE = 2 * (COLLISION_REACH + COLLISION_RADIUS) + CONTACT_SLACK; // m
 const CONTACT_DISTANCE = 2 * COLLISION_RADIUS; // m between centre lines when touching
 // A car's nearby colliders are gathered once per tick for a region this much round its first push.
@@ -43,6 +46,15 @@ const NEARBY_SLACK = 2; // m
 // Scratch, reused every tick: nothing here is state, everything is filled before it is read.
 const pairs = new Uint8Array(MAX_PLAYERS * MAX_PLAYERS); // 1 when the pair is within CONTACT_RANGE
 const allowed = new Float64Array(MAX_PLAYERS * MAX_PLAYERS); // overlap left to the pair this tick
+const started = new Float64Array(MAX_PLAYERS * MAX_PLAYERS); // the pair's overlap at the start of the tick
+const ownX = new Float64Array(MAX_PLAYERS); // each car after its own move, before contact
+const ownZ = new Float64Array(MAX_PLAYERS);
+// How far each car has given way to another this tick (holdUnparted).
+const TURNED = 0; // its own move as made
+const STRAIGHT = 1; // its move without its turn
+const BACK = 2; // where it started the tick
+const stage = new Uint8Array(MAX_PLAYERS);
+const giving = new Uint8Array(MAX_PLAYERS);
 const forwardX = new Float64Array(MAX_PLAYERS);
 const forwardZ = new Float64Array(MAX_PLAYERS);
 const fromX = new Float64Array(MAX_PLAYERS);
@@ -293,8 +305,8 @@ export function resolveCarContacts(
       if (!pairs[k]) continue;
       const a = previous[i]!;
       const b = previous[j]!;
-      const started = overlap(a.x, a.z, forwardX[i]!, forwardZ[i]!, b.x, b.z, forwardX[j]!, forwardZ[j]!);
-      allowed[k] = started > CONTACT_EASE_FROM ? started - CONTACT_EASE : 0;
+      started[k] = overlap(a.x, a.z, forwardX[i]!, forwardZ[i]!, b.x, b.z, forwardX[j]!, forwardZ[j]!);
+      allowed[k] = started[k]! > CONTACT_EASE_FROM ? started[k]! - CONTACT_EASE : 0;
     }
   }
   for (let i = 0; i < MAX_PLAYERS; i++) {
@@ -302,6 +314,8 @@ export function resolveCarContacts(
     if (!car) continue;
     forwardX[i] = -sin(car.heading);
     forwardZ[i] = -cos(car.heading);
+    ownX[i] = car.x;
+    ownZ[i] = car.z;
   }
 
   for (let pass = 0; pass < CONTACT_PASSES; pass++) {
@@ -331,7 +345,7 @@ export function resolveCarContacts(
       const car = cars[i]!;
       const pushedX = car.x;
       const pushedZ = car.z;
-      const wall = collideCar(car, fromX[i]!, fromZ[i]!, nearbyColliders(i, colliders, fromX[i]!, fromZ[i]!, car.x, car.z), settings);
+      const wall = collideCar(car, fromX[i]!, fromZ[i]!, car.heading, nearbyColliders(i, colliders, fromX[i]!, fromZ[i]!, car.x, car.z), settings);
       if (wall) harder(impacts, i, wall.speed, wall.normalX, wall.normalZ);
       const backX = car.x - pushedX;
       const backZ = car.z - pushedZ;
@@ -343,6 +357,102 @@ export function resolveCarContacts(
     }
     if (!changed) break;
   }
+  holdUnparted(cars, previous, impacts, colliders, settings);
+}
+
+// Pairs the passes couldn't part (deeper than CONTACT_HOLD_FROM and deeper than they started the tick): the car whose
+// own move took it deeper, measured against where the other car started the tick, gives way; both only when neither
+// did so alone. A car giving way first loses only its turn: its move is walked again on the heading it started the
+// tick with, as single player refuses a turn that doesn't fit. If that still takes it deeper it goes back to where it
+// started, losing its speed along the move it didn't make. Rounds repeat until no such pair is left; a round's
+// decisions are all taken before any is applied, so slot order doesn't matter, and every car gives way at most twice.
+function holdUnparted(
+  cars: (Car | null)[],
+  previous: (Car | null)[],
+  impacts: (Impact | null)[],
+  colliders: Collider[],
+  settings: CarSettings,
+): void {
+  stage.fill(TURNED);
+  for (let round = 0; round < 2 * MAX_PLAYERS; round++) {
+    giving.fill(0);
+    let any = false;
+    for (let i = 0; i < MAX_PLAYERS; i++) {
+      for (let j = i + 1; j < MAX_PLAYERS; j++) {
+        const k = i * MAX_PLAYERS + j;
+        if (!pairs[k]) continue;
+        const a = cars[i]!;
+        const b = cars[j]!;
+        const depth = overlap(a.x, a.z, forwardX[i]!, forwardZ[i]!, b.x, b.z, forwardX[j]!, forwardZ[j]!);
+        const allowed = Math.max(CONTACT_HOLD_FROM, started[k]!);
+        if (depth <= allowed) continue;
+        const wasA = previous[i]!;
+        const wasB = previous[j]!;
+        let giveA = stage[i]! < BACK && overlap(a.x, a.z, forwardX[i]!, forwardZ[i]!, wasB.x, wasB.z, -sin(wasB.heading), -cos(wasB.heading)) > allowed;
+        let giveB = stage[j]! < BACK && overlap(wasA.x, wasA.z, -sin(wasA.heading), -cos(wasA.heading), b.x, b.z, forwardX[j]!, forwardZ[j]!) > allowed;
+        if (!giveA && !giveB) {
+          giveA = stage[i]! < BACK;
+          giveB = stage[j]! < BACK;
+        }
+        if (giveA) giving[i] = 1;
+        if (giveB) giving[j] = 1;
+        any ||= giveA || giveB;
+      }
+    }
+    if (!any) return;
+    for (let i = 0; i < MAX_PLAYERS; i++) {
+      if (giving[i]) giveWay(i, cars[i]!, previous[i]!, impacts, colliders, settings);
+    }
+  }
+}
+
+// How many times cars have given way since the module loaded, for tests to see that a scene reached it; not state.
+let giveWays = 0;
+export function giveWayCount(): number {
+  return giveWays;
+}
+
+function giveWay(i: number, car: Car, was: Car, impacts: (Impact | null)[], colliders: Collider[], settings: CarSettings): void {
+  giveWays++;
+  if (stage[i] === TURNED && car.heading !== was.heading) {
+    // The move without its turn, straight on along the heading it kept: its sideways speed, which carried it towards
+    // the other car, goes; that and what the walls make of the move are its impact, no crash.
+    stage[i] = STRAIGHT;
+    const fx = -sin(was.heading);
+    const fz = -cos(was.heading);
+    const along = (ownX[i]! - was.x) * fx + (ownZ[i]! - was.z) * fz;
+    const speed = car.velocityX * fx + car.velocityZ * fz;
+    const sideX = car.velocityX - fx * speed;
+    const sideZ = car.velocityZ - fz * speed;
+    const side = Math.sqrt(sideX * sideX + sideZ * sideZ);
+    car.heading = was.heading;
+    car.velocityX = fx * speed;
+    car.velocityZ = fz * speed;
+    car.x = was.x + fx * along;
+    car.z = was.z + fz * along;
+    const wall = collideCar(car, was.x, was.z, was.heading, nearbyColliders(i, colliders, was.x, was.z, car.x, car.z), settings);
+    impacts[i] = side > 0 && (!wall || side > wall.speed) ? { speed: side, normalX: -sideX / side, normalZ: -sideZ / side } : wall;
+  } else {
+    stage[i] = BACK;
+    impacts[i] = null;
+    // The move it doesn't make points back to where it started: its speed that way goes, as against a wall.
+    const backX = was.x - ownX[i]!;
+    const backZ = was.z - ownZ[i]!;
+    const back = Math.sqrt(backX * backX + backZ * backZ);
+    if (back > 0) {
+      const into = (car.velocityX * backX + car.velocityZ * backZ) / back;
+      if (into < 0) {
+        car.velocityX -= (into * backX) / back;
+        car.velocityZ -= (into * backZ) / back;
+        impacts[i] = { speed: -into, normalX: backX / back, normalZ: backZ / back };
+      }
+    }
+    car.x = was.x;
+    car.z = was.z;
+    car.heading = was.heading;
+  }
+  forwardX[i] = -sin(car.heading);
+  forwardZ[i] = -cos(car.heading);
 }
 
 // How deep two cars overlap as the step sees it, in metres; negative: the gap between them.
