@@ -1,24 +1,32 @@
 import { describe, expect, it } from 'vitest';
 import { CAR_WIDTH } from './car.ts';
-import { DEFAULT_CITY_SETTINGS, subtract, type Rect } from './city.ts';
+import { DEFAULT_CITY_SETTINGS, subtract, type CitySettings, type Rect } from './city.ts';
 import { cityColliders, type Collider } from './collision.ts';
 import { DEFAULT_CAR_SETTINGS } from './car.ts';
 import { createWorld, generateCityData, startJunction, type CityData } from './world.ts';
+import { lobbyCitySettings, type LobbyAvenues, type LobbyDowntown, type LobbySize } from './lobbySettings.ts';
 
-// Every daily city comes from a new seed with the default settings, so these must hold for any seed.
+// Every daily city comes from a new seed with the default settings, so these must hold for any seed. Lobby cities
+// have other sizes, downtowns and avenues, so the same rules run on those extremes too.
 const SEEDS = Array.from({ length: 200 }, (_, i) => i + 1);
+const LOBBY_SEEDS = [...Array.from({ length: 8 }, (_, i) => i + 1), 1_000_000, 999_999]; // both ends of the seed range
 const CAR_RADIUS = CAR_WIDTH / 2; // collideCar's capsule
 const OVERLAP_TOLERANCE = 0.01; // m, both ways, so touching edges and rounding don't count
 const FILL_CELL = 0.5; // m, smaller than any gap that matters next to the car's width
 const FILL_MARGIN = 2; // m of grid beyond the wall's outer edge
 
-const cities = new Map<number, CityData>();
+const cities = new Map<string, CityData>();
 
-function cityData(seed: number): CityData {
-  let data = cities.get(seed);
+type SettingsFor = (seed: number) => CitySettings;
+
+const defaultSettings: SettingsFor = (seed) => ({ ...DEFAULT_CITY_SETTINGS, seed });
+
+function cityData(seed: number, settingsFor: SettingsFor = defaultSettings, key = 'default'): CityData {
+  const id = `${key}:${seed}`;
+  let data = cities.get(id);
   if (!data) {
-    data = generateCityData({ ...DEFAULT_CITY_SETTINGS, seed }, false);
-    cities.set(seed, data);
+    data = generateCityData(settingsFor(seed), false);
+    cities.set(id, data);
   }
   return data;
 }
@@ -220,9 +228,15 @@ function startProblems(data: CityData): string[] {
   return problems;
 }
 
-function failures(check: (data: CityData) => string[]): string[] {
-  return SEEDS.flatMap((seed) => check(cityData(seed)).map((problem) => `seed ${seed}: ${problem}`));
+function failures(check: (data: CityData) => string[], seeds = SEEDS, settingsFor: SettingsFor = defaultSettings, key = 'default'): string[] {
+  return seeds.flatMap((seed) => check(cityData(seed, settingsFor, key)).map((problem) => `seed ${seed}: ${problem}`));
 }
+
+const escapes = (data: CityData) => {
+  const at = escape(data);
+  return at ? [`the car gets out at ${at}`] : [];
+};
+const startRule = (data: CityData) => startProblems(data).map((p) => `start ${p}`);
 
 describe('city rules over 200 seeds', { timeout: 30000 }, () => {
   it('builds the same colliders without vertices', () => {
@@ -242,10 +256,7 @@ describe('city rules over 200 seeds', { timeout: 30000 }, () => {
   });
 
   it('has no way out past the outer wall', () => {
-    expect(failures((data) => {
-      const at = escape(data);
-      return at ? [`the car gets out at ${at}`] : [];
-    })).toEqual([]);
+    expect(failures(escapes)).toEqual([]);
   });
 
   it('has no props inside buildings or in each other', () => {
@@ -253,6 +264,43 @@ describe('city rules over 200 seeds', { timeout: 30000 }, () => {
   });
 
   it('starts the car on a road, clear of every collider', () => {
-    expect(failures((data) => startProblems(data).map((p) => `start ${p}`))).toEqual([]);
+    expect(failures(startRule)).toEqual([]);
+  });
+});
+
+const LOBBY_CASES: { size: LobbySize; downtown: LobbyDowntown; avenues: LobbyAvenues }[] = [
+  { size: 'small', downtown: 'small', avenues: 'few' },
+  { size: 'small', downtown: 'large', avenues: 'many' },
+  { size: 'large', downtown: 'small', avenues: 'few' },
+  { size: 'large', downtown: 'large', avenues: 'many' },
+  { size: 'small', downtown: 'medium', avenues: 'some' },
+  { size: 'large', downtown: 'medium', avenues: 'some' },
+  { size: 'medium', downtown: 'small', avenues: 'few' },
+  { size: 'medium', downtown: 'large', avenues: 'many' },
+];
+
+describe.each(LOBBY_CASES)('city rules on lobby cities: $size, downtown $downtown, avenues $avenues', { timeout: 30000 }, (choices) => {
+  const key = `${choices.size}/${choices.downtown}/${choices.avenues}`;
+  const settingsFor: SettingsFor = (seed) => lobbyCitySettings({ seed, ...choices, routeLength: 'medium' });
+  const check = (rule: (data: CityData) => string[]) => failures(rule, LOBBY_SEEDS, settingsFor, key);
+
+  it('has nothing solid on a road', () => {
+    expect(check(solidOnRoad)).toEqual([]);
+  });
+
+  it('reaches every junction from the start by road', () => {
+    expect(check(unreachableJunctions)).toEqual([]);
+  });
+
+  it('has no way out past the outer wall', () => {
+    expect(check(escapes)).toEqual([]);
+  });
+
+  it('has no props inside buildings or in each other', () => {
+    expect(check(propsInBuildings)).toEqual([]);
+  });
+
+  it('starts the car on a road, clear of every collider', () => {
+    expect(check(startRule)).toEqual([]);
   });
 });

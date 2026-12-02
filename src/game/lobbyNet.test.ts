@@ -1211,30 +1211,36 @@ describe('lobby net: untrusted input', { timeout: 60_000 }, () => {
   });
 
   it('a guest survives a hostile host: garbage, frames that do not fit, huge ticks, other versions', () => {
-    const { sim, clients } = perfectLobby(1, PERFECT, 2);
-    const guest = guestNet(clients[0]!);
-    const hostPeer = sim.host.peer;
-    const random = createRandom(9);
-    for (let i = 0; i < 5_000; i++) {
-      const length = Math.floor(random() * 120);
-      guest.receive(hostPeer, i % 2 ? 'inputs' : 'control', Uint8Array.from({ length }, () => Math.floor(random() * 256)));
+    // The whole scenario three times, the one-off recovery included; the quickest must take under 5 s of real time, so
+    // one pause on a loaded machine can't fail it, but work that grows with the garbage received or a stalled recovery would.
+    let quickest = Infinity;
+    for (let repeat = 0; repeat < 3; repeat++) {
+      const { sim, clients } = perfectLobby(1, PERFECT, 2);
+      const guest = guestNet(clients[0]!);
+      const hostPeer = sim.host.peer;
+      const random = createRandom(9);
+      for (let i = 0; i < 5_000; i++) {
+        const length = Math.floor(random() * 120);
+        guest.receive(hostPeer, i % 2 ? 'inputs' : 'control', Uint8Array.from({ length }, () => Math.floor(random() * 256)));
+      }
+      const next = guest.tick()!;
+      // A frame that removes an empty slot, at the very next tick.
+      guest.receive(hostPeer, 'inputs', encodeFramesPacket(next, [encodeFrame({ tick: next, events: [{ slot: 6, peer: null }], mask: 0, codes: lobbyInputs(), hash: null, race: null })], 0));
+      guest.receive(hostPeer, 'inputs', encodeFramesPacket(0x7ffffff0, [encodeFrame({ tick: 0, events: [], mask: 3, codes: lobbyInputs(), hash: null, race: null })], 0));
+      const started = performance.now();
+      sim.run(3_000);
+      quickest = Math.min(quickest, performance.now() - started);
+      expect(guest.stats.badPackets).toBeGreaterThan(4_000);
+      expect(guest.stats.resyncRequests).toBeGreaterThan(0);
+      expect(sim.mismatches()).toEqual([]);
+      expect(guest.status()).toBe('running');
+      const bad = encodeInputPacket(1, Uint8Array.of(0));
+      bad[0] = 1;
+      bad[1] = LOBBY_NET_VERSION + 1;
+      guest.receive(hostPeer, 'inputs', bad);
+      expect(guest.status()).toBe('versionMismatch');
     }
-    const next = guest.tick()!;
-    // A frame that removes an empty slot, at the very next tick.
-    guest.receive(hostPeer, 'inputs', encodeFramesPacket(next, [encodeFrame({ tick: next, events: [{ slot: 6, peer: null }], mask: 0, codes: lobbyInputs(), hash: null, race: null })], 0));
-    guest.receive(hostPeer, 'inputs', encodeFramesPacket(0x7ffffff0, [encodeFrame({ tick: 0, events: [], mask: 3, codes: lobbyInputs(), hash: null, race: null })], 0));
-    const started = performance.now();
-    sim.run(3_000);
-    expect(performance.now() - started).toBeLessThan(5_000);
-    expect(guest.stats.badPackets).toBeGreaterThan(4_000);
-    expect(guest.stats.resyncRequests).toBeGreaterThan(0);
-    expect(sim.mismatches()).toEqual([]);
-    expect(guest.status()).toBe('running');
-    const bad = encodeInputPacket(1, Uint8Array.of(0));
-    bad[0] = 1;
-    bad[1] = LOBBY_NET_VERSION + 1;
-    guest.receive(hostPeer, 'inputs', bad);
-    expect(guest.status()).toBe('versionMismatch');
+    expect(quickest).toBeLessThan(5_000);
   });
 
   it('a well-formed frame from the host that does not fit the state is never stepped: the guest resyncs', () => {

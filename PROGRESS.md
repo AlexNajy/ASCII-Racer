@@ -704,3 +704,10 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
 - Two decisions the round will make in `SPEC.md` when built, for the owner to see: a run from a sign-in with no attempt is stored when sent inside its window (the attempt made then), and a page that can't draw shows one plain HTML line.
 - Left alone on purpose: the Stop hook's miscount of a wrapped blocked sub-step (the hook steers the lead; the fix is written down for the owner). An `npm run dev` on port 5173 started from a terminal at 14:58 is the owner's and was not touched.
 - Next: branch `improvements-1`, the first sub-step (the tests).
+
+## 2026-12-02: step 21, tests that fail with nothing wrong
+
+- Built by a builder (sonnet), tests only. The results board's layout sweep collects its problems and asserts once per case: 14.4 s → 1.2 s here (55.9 s of a 60 s timeout on the last CI run). The wall-clock assertions in `lobbyRace.test.ts`, `carContact.test.ts` and `lobbyNet.test.ts` take the best of three repeats of the same work with their limits unchanged. The five city rules also run on eight lobby city combinations (three sizes, the downtown and avenue extremes), seeds 1–8, 999 999 and 1 000 000.
+- Review: `fix` first. The network test had been cut into three one-second slices with the quickest counted, which dropped the one-off recovery from hostile frames the test is there to bound (it all lands in the first slice); now the whole scenario is built and run three times against the old 5 s. And no lobby case had the 8 × 8 size with the setting extremes: two added. The reviewer's mutations of the board test (a cell twice, a cell outside, a changing second draw, a rect in the margin, two rects overlapping) each failed with the size and cell named.
+- Checked by the lead: the repair's diff read, `npm run check` (1241 tests, 50 s of tests against 59.5 s before).
+- Next: Enter on a screen nobody has seen, and NumpadEnter.
