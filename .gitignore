@@ -25,6 +25,7 @@ dist-ssr
 
 .claude/go.active
 .claude/go.pause
+.claude/go.dry
 .claude/settings.local.json
 screenshots
 shots

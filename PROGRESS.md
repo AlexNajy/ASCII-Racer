@@ -678,3 +678,18 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
 - The reviewer fact-checked every statement against the code: `fix` for the HUD's guidance wording (it never says "straight"; `LEFT`/`RIGHT`/`TURN BACK` with a distance, `GATE n m`, a `TO GATE` arrow off the route) and four small points (a percentage of players, not a count; `L` rebuilds the city only on `apply` with changed settings; `Esc` on the host's settings screen and on the end-race question). The lead corrected those lines and the stale comment in `src/app/keys.ts`.
 - Step 20 stays unticked: "Crash effects on predicted ticks" is blocked on the owner's answer (is the late thud for lobby guests good enough, or try again another way). Every other sub-step is ticked, so the step's pull request is opened and merged without it: the release does not wait for it.
 - Next: nothing unblocked is left in the roadmap. Open for the owner: the crash thud question; `sending run...` for 77 s when the backend is unreachable; wiping boards that may hold times driven through buildings under simulation version 1; the hard bump when a drifting car meets another in a passage; two cars wedged across an alley crossing; the glyph pass at CSS pixels on high-density screens; an HTML loading line. Never checked by anyone: Firefox, a real network between players, a slower GPU, the sound by ear, a really hidden tab.
+
+## 2026-12-01: step 20 merged and deployed
+
+- Pull request #23 "Step 20: Release": CI green on `check`, `backend` and `hosted`. The daily browser test ran on a GitHub runner for the first time and passed in 92 s (the lobby race test in 100 s). Merged with a merge commit (`2328f80`); the deploy ran the backend first, then the site: simulation version 2 and lobby version 4 are live.
+- The lead loaded the live page (https://alexnajy.github.io/ASCII-Racer/) in headless Chrome with every request to other hosts blocked: title `driftle`, the menu drawn over the city, no console error; the favicon and the preview image answer.
+- Nothing unblocked is left in the roadmap. Step 20's box stays unticked for "Crash effects on predicted ticks", blocked on the owner's answer. The list of open questions for the owner is in the entry above.
+- This entry is on `release` only, one commit ahead of `main`.
+
+## 2026-12-02: improvement rounds set up (the owner's request)
+
+- The owner asked that `/go` with an empty roadmap looks for things to improve in every area and builds them, instead of stopping.
+- New: a read-only `scout` agent (`.claude/agents/scout.md`); "Improvement rounds" in `CLAUDE.md` (scouts per area in parallel, the lead checks and sorts every finding, the ones to build become the next roadmap step `N. Improvements K` of at most 8 sub-steps on a branch `improvements-K`, built and merged the usual way, then the next round); `docs/improvements.md`, the rounds' memory of what was found and not built (seeded with the open questions for the owner, two known items for a later round, and what was never checked).
+- The Stop hook now sends the lead into a round when no unblocked sub-step is left, until a round's triage leaves nothing to build (`.claude/go.dry`, removed by every `/go`). Checked by running the hook in each state: inactive, sub-steps left, none left, paused, dry.
+- The rule "when every step is ticked: play through every mode, then stop" is replaced by the rounds.
+- Next: `/go` on `main` starts round 1.
