@@ -210,5 +210,5 @@ npm run backend:stop   # stop it
   - [ ] Crash effects on predicted ticks: a guest's debris and thuds at the moment its screen shows the crash, instead of late by the prediction horizon (0.15 s on a near link, 0.4 s at 150 ms one way)
     - blocked: built twice and failed review twice (hits a replay found were lost, then a guessed hit and the real one were both thrown; guessed hits that never happen can't be taken back: 252 against 125 real ones in random play at 250 ms). Effects come from the confirmed steps instead. For the owner: is the late thud good enough, or should this be tried again another way
   - [x] A guest just joined: a guest that has just joined a lobby can be left with an input lead of 2 that lands almost none of its inputs for its first seconds (183 of 188 replaced by the host in one dump, its car standing while its keys are held; 2 to 3 runs in 10 of the mesh browser test at 60 frames a second in a Linux container, with the netcode before the slow-page fixes too). The lead to follow is in `docs/lobbies.md`. Netcode timing only: no `LOBBY_VERSION` bump expected
-  - [ ] Play through every mode from the built site and fix what breaks
+  - [x] Play through every mode from the built site and fix what breaks
   - [ ] README: what the game is, how to play, the link

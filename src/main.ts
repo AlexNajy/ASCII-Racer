@@ -1,5 +1,5 @@
 import './style.css';
-import { parseUrlParams } from './dev/urlParams.ts';
+import { readUrlParams } from './dev/urlParams.ts';
 import { browserContextFactory, createAudio, installGestureStart, installVisibility, shouldBlip } from './audio/audio.ts';
 import { ambienceHeard, createAmbience } from './audio/ambience.ts';
 import { createCarVoices, inferThrottle, listenerPose, voiceFrame, type CarVoiceFrame } from './audio/carVoices.ts';
@@ -465,7 +465,7 @@ const citySettings: CitySettings = { ...DEFAULT_CITY_SETTINGS };
 const carSettings: CarSettings = { ...DEFAULT_CAR_SETTINGS };
 const chaseSettings: ChaseCameraSettings = { ...DEFAULT_CHASE_CAMERA_SETTINGS };
 
-const urlParams = parseUrlParams(window.location.search);
+const urlParams = readUrlParams(window.location.search, (message) => console.warn(message));
 const probe = urlParams.perf ? new PerfProbe(gl) : null;
 // Shots pin the clock: next= seconds (SHOT_NEXT_SECONDS without it) before the day after day= (day 0 without it).
 const SHOT_NEXT_SECONDS = 5 * 3600 + 12 * 60 + 44;
@@ -621,6 +621,11 @@ if (lobbyMeshDebug) {
       mesh: debug.state(),
       net: lobbyNetState(),
       drawn: drawnLobbyState(),
+      // The single player car and race, for scripts that drive a daily or unlimited race through the keys.
+      car: structuredClone(world.car),
+      race: world.race && { phase: world.race.phase, startTick: world.race.startTick, nextGate: world.race.nextGate, finishTick: world.race.finishTick, gates: world.race.route.gates.length },
+      tick: world.tick,
+      daily: knownDaily(),
     }),
     lobbyHudText: () =>
       Array.from({ length: hud.rows }, (_, row) => Array.from({ length: hud.columns }, (_, column) => String.fromCharCode(hud.get(column, row)!.code || 32)).join('')),
@@ -938,12 +943,15 @@ if (urlParams.state === 'race' || urlParams.state === 'results') {
 } else if (urlParams.entry !== null) {
   gameState = selectEntry(gameState, urlParams.entry);
 }
-// gate=N with N the number of gates finishes the race once the held tick is reached, at that time.
-const finishAtStart = urlParams.gate !== null && world.race !== null && urlParams.gate === world.race.route.gates.length;
-if (urlParams.gate !== null && world.race && !finishAtStart) {
-  if (urlParams.gate > world.race.route.gates.length) throw new Error(`URL parameter gate: the route has ${world.race.route.gates.length} gates`);
-  world.race.nextGate = urlParams.gate;
+// gate=N with N the number of gates finishes the race once the held tick is reached, at that time; more than that is
+// ignored.
+let urlGate = urlParams.gate;
+if (urlGate !== null && world.race && urlGate > world.race.route.gates.length) {
+  console.warn(`URL parameter gate: the route has ${world.race.route.gates.length} gates; ignored`);
+  urlGate = null;
 }
+const finishAtStart = urlGate !== null && world.race !== null && urlGate === world.race.route.gates.length;
+if (urlGate !== null && world.race && !finishAtStart) world.race.nextGate = urlGate;
 function placeUrlCar(target: typeof world) {
   if (!urlParams.car) return;
   const { x, z, quarterTurns } = urlParams.car;
@@ -952,7 +960,7 @@ function placeUrlCar(target: typeof world) {
 }
 placeUrlCar(world);
 // gate= and car= changed this race at its start; a replay of it does the same.
-const urlChangedRace = urlParams.gate !== null || urlParams.car ? world.race : null;
+const urlChangedRace = urlGate !== null || urlParams.car ? world.race : null;
 // A held tick: the world is stepped there once and the clock never runs, so every frame is the same picture.
 const heldTick = urlParams.tick;
 const heldInput = urlParams.drive && (gameState.kind === 'race' || gameState.kind === 'lobby') ? { ...NO_INPUT, throttle: 1 } : NO_INPUT;
@@ -993,8 +1001,10 @@ if (finishAtStart && world.race) {
   world.race.phase = 'finished';
   world.race.finishTick = Math.max(world.tick, goTick(world.race));
 }
-if (urlParams.state === 'results' || (urlParams.state === 'dailyResults' && !urlParams.dnf)) {
-  if (world.race?.phase !== 'finished') throw new Error('URL parameter state: results needs a finished race (gate=<gate count>)');
+// Without a finished race the results are not shown and the race stays on screen.
+const urlResults = urlParams.state === 'results' || (urlParams.state === 'dailyResults' && !urlParams.dnf);
+if (urlResults && world.race?.phase !== 'finished') console.warn('URL parameter state: results needs a finished race (gate=<gate count>); showing the race');
+if (urlResults && world.race?.phase === 'finished') {
   const ticks = raceTicks(world.race, world.tick);
   gameState =
     gameState.kind === 'race' && gameState.mode === 'daily'
@@ -1712,7 +1722,7 @@ function checkReplay(race: Race, car: Car) {
   const replayWorld = createWorld({ ...world.citySettings }, { ...world.carSettings }, false);
   startRace(replayWorld, generateRoute(replayWorld.roadGraph, race.route.seed, { length: race.route.target }));
   if (race === urlChangedRace) {
-    if (urlParams.gate !== null) replayWorld.race!.nextGate = urlParams.gate;
+    if (urlGate !== null) replayWorld.race!.nextGate = urlGate;
     placeUrlCar(replayWorld);
   }
   const result = replayInWorld(replayWorld, decoded.log);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RenderMode } from './menu.ts';
-import { DAILY_STORAGE_BLOCKERS, dailyStorageAllowed, MAX_URL_TICK, parseUrlParams } from './urlParams.ts';
+import { DAILY_STORAGE_BLOCKERS, dailyStorageAllowed, MAX_URL_TICK, parseUrlParams, readUrlParams } from './urlParams.ts';
 import { CELL_WIDTH_MAX, CELL_WIDTH_MIN } from './menu.ts';
 
 describe('parseUrlParams', () => {
@@ -39,6 +39,11 @@ describe('parseUrlParams', () => {
     }
     expect(() => parseUrlParams('?state=lobby&lobbyrace=racing')).toThrow(); // not held
     expect(() => parseUrlParams('?state=race&tick=3&lobbyrace=racing')).toThrow();
+    // A held lobby race on a city too small for a lobby route would search for one forever.
+    expect(() => parseUrlParams(`${base}&lobbyrace=racing&blocks=3`)).toThrow();
+    expect(() => parseUrlParams(`${base}&lobbyrace=racing&blocks=7`)).toThrow();
+    for (const blocks of [6, 8, 10]) expect(parseUrlParams(`${base}&lobbyrace=racing&blocks=${blocks}`).blocks).toBe(blocks);
+    expect(parseUrlParams('?state=lobby&tick=3&blocks=3').blocks).toBe(3);
     expect(() => parseUrlParams('?state=lobby&tick=3&members=1&guest=1')).toThrow();
   });
 
@@ -173,6 +178,7 @@ describe('parseUrlParams', () => {
   it('reads a made-up board only with the daily results', () => {
     expect(parseUrlParams('?state=dailyresults&day=3&board=300&shot').board).toBe(300);
     expect(parseUrlParams('?state=dailyresults&day=3&board=0&dnf=1&shot').board).toBe(0);
+    expect(() => parseUrlParams('?state=dailyresults&day=3&board=0&gate=10&shot')).toThrow(); // the player's run is one
     expect(parseUrlParams('?state=dailyresults&day=3&board=300').board).toBeNull();
     for (const bad of ['?board=3', '?state=race&board=3', '?state=dailyresults&day=3&board=-1', '?state=dailyresults&day=3&board=1.5', '?state=dailyresults&day=3&board=100001']) {
       expect(() => parseUrlParams(bad), bad).toThrow();
@@ -322,5 +328,27 @@ describe('parseUrlParams', () => {
   it('types the create screen\'s seed only on its row', () => {
     expect(parseUrlParams('?state=createlobby&edit=12&entry=0').edit).toBe('12');
     expect(() => parseUrlParams('?state=createlobby&edit=12&entry=2')).toThrow();
+  });
+});
+
+describe('readUrlParams', () => {
+  it('reads good parameters as parseUrlParams does, without a warning', () => {
+    const warnings: string[] = [];
+    expect(readUrlParams('?seed=5&fbclid=x', (message) => warnings.push(message))).toEqual(parseUrlParams('?seed=5'));
+    expect(warnings).toEqual([]);
+  });
+
+  it('starts as without parameters when one is malformed, with the reason, never throwing', () => {
+    for (const bad of ['?seed=abc', '?tick=-1', '?state=foo', '?cell=999', '?mode=nope', '?day=', '?blocks=99', '?entry=9', '?audio=1']) {
+      const warnings: string[] = [];
+      expect(readUrlParams(bad, (message) => warnings.push(message)), bad).toEqual({ ...parseUrlParams(''), dailyStorage: dailyStorageAllowed(bad) });
+      expect(warnings, bad).toHaveLength(1);
+    }
+  });
+
+  it('keeps the daily try out of storage when the malformed parameters would have', () => {
+    expect(readUrlParams('?tick=-1', () => {}).dailyStorage).toBe(false);
+    expect(readUrlParams('?state=daily&day=x', () => {}).dailyStorage).toBe(false);
+    expect(readUrlParams('?seed=abc', () => {}).dailyStorage).toBe(true);
   });
 });
