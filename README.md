@@ -1,49 +1,116 @@
 # driftle
 
+![The driftle main menu: the title and the menu entries in text characters over a night city made of glyphs](public/preview.png)
+
+driftle is a timed race through a generated city at night. Every frame is 3D, drawn on the GPU and turned into text characters by a shader: darkness is empty space, and street lamps, windows, neon and headlights are the only light.
+
+Each day there is one route, the same for everyone, and you get one try. When it is done you see where your time landed among everyone else's, and you can share it. Around the daily there are unlimited races, private lobbies of up to 8 players and a garage for your car.
+
+It runs in desktop browsers with a keyboard. There are no accounts.
+
+**Play it: https://alexnajy.github.io/ASCII-Racer/**
+
 The repository's working name is ASCII Racer.
 
-A daily 3D racing game set in a city at night, running in the browser and drawn entirely in ASCII characters. The scene is rendered in 3D on the GPU with WebGL2, then a shader pass turns every frame into a grid of text glyphs. Darkness is empty space; headlights, street lamps and neon light up the city in characters.
+## How to play
 
-Built from scratch with TypeScript, WebGL2 and GLSL. No 3D libraries.
+Drive to the lit gate, then the next one, until you cross the finish. Only the next gate is lit. The HUD shows your speed, the timer, how many gates you have passed, a minimap of the route and what comes next: the next turn (`LEFT`, `RIGHT` or `TURN BACK`) with its distance, the distance to the gate when it is straight on, or a `TO GATE` arrow when you are off the route. Traffic lights and stop signs are scenery. The walls are solid.
 
-Play it: https://alexnajy.github.io/ASCII-Racer/
+The menu has six entries.
 
-## Running it
+### daily
+
+One race a day, the same city and route for everyone, and a new one at 00:00 UTC. You get one try. A screen shows the day and the route first. The try is used the moment the countdown starts. If you close the tab, reload or give up (`Esc`, then `Enter`), the race counts as did not finish. After that the entry shows your result and a countdown to the next daily.
+
+When you finish, the results show your time, your rank, what share of players you beat, a curve of everyone's times with your place marked, and the top times with nicknames. `share` copies a short text with the day, your time, the share of players you beat, a one-line curve and the link to the clipboard. It does not show the route. Without a connection to the game's server the daily still plays, but the board says it is unavailable.
+
+### unlimited
+
+A new random city and route every time, as many races as you want. Nothing is sent anywhere and there is no board. After the finish you pick `again` (the same route), `next` (a new city and route) or `menu`.
+
+### join lobby
+
+Type the six-character code the host gives you (letters and digits, any case) and press `Enter`. You land in the host's city and drive around freely with the others. If there is no lobby with that code, it is full or the host runs another version of the game, the screen says so.
+
+### create lobby
+
+Pick the seed (random unless you type one), the size of the city, how far downtown reaches, how many avenues it has and the route length. Then `create` builds the city and opens the lobby with its code. Up to 8 players can be in it. Everyone drives freely, sees the others with their garage cars and nicknames, and cars collide with each other.
+
+The host starts and ends races. `Enter` starts a race on a random route: everyone present is put on a start grid, there is a countdown, and a results board follows. During a race `Enter` asks to end it and a second `Enter` does. A player who joins during a race drives freely and takes part in the next one. `L` opens the settings again; `apply` with changed settings ends a running race and rebuilds the city for everyone, `Esc` goes back to the lobby. If the host leaves, the lobby closes. Lobby races are not checked by a server and have no global board.
+
+### garage
+
+Choose a body shape (coupe, hatchback, pickup, van, wedge) and one of twelve colours. The car turns on a lit spot while you choose. It is saved in the browser and used in every mode. It only changes how the car looks, never how it drives.
+
+### settings
+
+Nickname (3 to 12 letters, digits or spaces; shown on the board and over your car in lobbies), volume and mute, glyph size and fullscreen. It also lists the keys. Everything but fullscreen is saved in the browser.
+
+## Keys
+
+Driving:
+
+| Key | What it does |
+| --- | --- |
+| `W` or `Up` | throttle |
+| `S` or `Down` | brake, then reverse |
+| `A` `D` or `Left` `Right` | steer |
+| `Space` | drift |
+| `H` | headlights on and off |
+| `F` | fullscreen on and off |
+| Click | capture the mouse |
+| Mouse | look around |
+| `Esc` | release the mouse and go back to the menu |
+
+In the daily race `Esc` first asks whether to give up the try: `Enter` gives up, `Esc` keeps driving. In a lobby the host's `Esc` closes the lobby for everyone (while the end-race question is up it only drops the question).
+
+Menus and screens:
+
+| Key | What it does |
+| --- | --- |
+| `Up` `Down` or `W` `S` | choose an entry or row (wraps round) |
+| `Left` `Right` or `A` `D` | change the chosen value: volume, glyph size, garage shape and colour, lobby settings |
+| `Enter` | pick the entry; on the settings screen switch mute and fullscreen or type a nickname; on a seed row type digits (`Enter` saves, `Esc` cancels) |
+| `Esc` | back to the menu (from the host's lobby settings, back to the lobby) |
+| Mouse | point at an entry to choose it, click to pick it; the `<` `>` arrows and the volume bar can be clicked |
+
+In the daily's pre-race screen `Enter` starts the countdown and `Esc` goes back without using the try. On its results screen `Up` `Down` choose between `share` and `menu`. In the lobby's host: `Enter` starts or ends a race, `L` opens the lobby settings. On the join screen every key types the code and `Backspace` deletes.
+
+## For developers
+
+driftle is written in TypeScript with WebGL2 and GLSL, built with Vite. There are no 3D libraries: the renderer is from scratch. Each frame has three GPU passes: the scene is drawn small, a resolve pass turns each cell's samples into one pixel, and a full-screen shader picks a glyph per cell from a font atlas. The simulation is deterministic and runs at a fixed 60 ticks a second, so the server can replay a run and check its time. A Supabase backend (`supabase/`) holds the daily board and signals lobbies; the game itself is a static site and the only runtime dependency is `@supabase/supabase-js`.
+
+`CLAUDE.md` has the conventions and how the project is built, `SPEC.md` describes the finished game and the decisions made on the way, and `docs/` has notes on how each part works.
 
 ```
 npm install
-npm run dev       # dev server at http://localhost:5173
-npm run build     # production build into dist/
-npm run preview   # serve the production build locally
-npm test          # run the tests once
-npm run check     # type check, tests and build
-npm run shots     # pictures from fixed camera spots into shots/ (needs Google Chrome)
+npm run dev            # dev server at http://localhost:5173
+npm run build          # type check, then production build into dist/
+npm run preview        # serve the production build locally
+npm test               # run the tests once
+npm run check          # type check, tests and build; what CI runs
+npm run shots          # glyph mode pictures from fixed camera spots into shots/ (needs Google Chrome)
+npm run preview-image  # remake the social preview image public/preview.png from the real menu (needs Chrome)
+npm run perf           # measure frame times and first load in Chrome on this machine's GPU
+npm run drive          # drive the test driver through many routes and print how it went
 npm run backend:start  # local Supabase stack: database, auth, Edge Functions (needs Docker)
-npm run backend:test   # start it if needed, reset the database, database and function tests end to end
-npm run backend:stop   # stop it
+npm run backend:test   # everything backend: database and function tests, lobby presence, and a lobby race and the daily in real browsers
+npm run backend:stop   # stop the local stack
 ```
 
-## Controls
+Merges to `main` deploy the backend first and then the site to GitHub Pages. The details are in `docs/backend.md`.
 
-- Menu and finish screen: `Up` / `Down` or `W` / `S` to choose (wraps round), `Enter` to pick; or point at an entry and click
-- Settings: `Up` / `Down` or `W` / `S` to choose, `Left` / `Right` or `A` / `D` to change volume and glyph size, `Enter` to switch mute and fullscreen or to type a nickname (`Enter` saves, `Esc` cancels); clicks work too (on the volume bar, on the glyph size's `<` `>`); saved in the browser. Its key list is `src/app/keys.ts`, the same as this list
-- Create lobby (from the menu): `Up` / `Down` or `W` / `S` to choose a row, `Left` / `Right` or `A` / `D` (or a click on `<` `>`) to change city size, downtown, avenues and route length, `Enter` (or a click) on `seed` to type digits (`Enter` saves, empty means random, `Esc` cancels), `Enter` on `create` builds the city and opens the lobby with its code; `Esc` in the lobby closes it for everyone
-- Join lobby (from the menu): type the host's code (letters and digits, any case; `Backspace` deletes), `Enter` joins once all six are typed and lands you in the host's city; the line under the code says `joining...`, `no lobby with that code`, `lobby full`, `game updated: reload` or `lobbies unavailable`; `Esc` cancels or goes back. In a lobby the panel top left shows the code, how many are in and who (host and you marked; the host sees each guest's link, a guest says `connecting to host...`, `syncing...` or `no link to host - esc` until its car is in, and watches the middle junction from above meanwhile); the other players drive their garage cars with their nicknames over them and show as `*` in their colour on the minimap; `Esc` leaves it, and when the host leaves you are back on this screen with `lobby closed`
-- Garage: `Up` / `Down` or `W` / `S` to choose shape or colour, `Left` / `Right` or `A` / `D` to change it (wraps round), or click its `<` `>`; the car turns on a lit spot and shows each change at once; saved in the browser and used in every race
-- Daily: one race a day, the same for everyone, one try; the pre-race screen shows the day and the route (`Enter` starts, `Esc` goes back without using the try); afterwards the daily entry shows the time (or did not finish), with the game's server your rank, how many you beat, the curve of everyone's times with your bar marked and the top times, and the countdown to the next one; `share` (Enter or a click) copies a short text with the day, your time, how many you beat and a one-line curve with your bar marked, `Up`/`Down` choose between it and the menu
-- Unlimited: a new random city and route each time; after the finish, `again` (same route), `next` (new city and route) or `menu`
-- `Esc`: back to the menu (and releases the mouse); in the daily race it first asks, `Enter` gives up the try, `Esc` again keeps driving
-- `W` / `S` or arrow keys: throttle / brake, `A` / `D`: steer, `Space`: drift
-- Click (outside the menu and the finish screen): capture the mouse to look around
-- `H`: headlights on and off
-- `F`: toggle fullscreen
-- Fly camera (switched on in the dev menu, View page, Movement):
-  - `W` / `S`: fly forward / back along the view direction
-  - `A` / `D`: fly left / right
-  - `Space` / `Shift`: fly up / down
-  - `Q` (hold): fly 5× faster
-  - `E` (hold): fly 10× faster
-- `` ` `` (backtick): toggle the dev menu, which frees the mouse while open (camera position, FOV, cell size, view distance, fog start, samples per cell, render mode, movement; city and building sliders on their own pages)
+### Developer tools
+
+These are not part of playing the game.
+
+- `` ` `` (backtick) opens the dev menu, which frees the mouse while open: camera position, field of view, cell size, view distance, fog start, samples per cell, render mode and movement. The city and building sliders are on their own pages. URL parameters for developers are in `docs/dev.md`.
+- The fly camera is switched on in the dev menu (View page, Movement), and works on every screen:
+  - `W` `S`: fly forward and back along the view direction
+  - `A` `D`: fly left and right
+  - `Space` `Shift`: fly up and down
+  - `Q` (hold): 5 times faster
+  - `E` (hold): 10 times faster
 
 ## Roadmap
 
@@ -211,4 +278,4 @@ npm run backend:stop   # stop it
     - blocked: built twice and failed review twice (hits a replay found were lost, then a guessed hit and the real one were both thrown; guessed hits that never happen can't be taken back: 252 against 125 real ones in random play at 250 ms). Effects come from the confirmed steps instead. For the owner: is the late thud good enough, or should this be tried again another way
   - [x] A guest just joined: a guest that has just joined a lobby can be left with an input lead of 2 that lands almost none of its inputs for its first seconds (183 of 188 replaced by the host in one dump, its car standing while its keys are held; 2 to 3 runs in 10 of the mesh browser test at 60 frames a second in a Linux container, with the netcode before the slow-page fixes too). The lead to follow is in `docs/lobbies.md`. Netcode timing only: no `LOBBY_VERSION` bump expected
   - [x] Play through every mode from the built site and fix what breaks
-  - [ ] README: what the game is, how to play, the link
+  - [x] README: what the game is, how to play, the link
