@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { fetchBoard, withDeadline, type Auth, type BackendConfig, type Timer, type Transport } from './dailyBackend.ts';
+import { lobbyRealtimeOptions } from './lobbyChannelBrowser.ts';
 
 // The browser's pieces of the daily backend: the functions over plain fetch with exactly these headers (the functions'
 // CORS allows authorization, x-client-info, apikey and content-type), and the anonymous sign-in through supabase-js,
@@ -36,12 +37,14 @@ export function browserBackend(config: BackendConfig): BrowserBackend {
   let loading: Promise<SupabaseClient> | null = null;
   const client = () => {
     loading ??= import('@supabase/supabase-js')
-      .then(({ createClient }) =>
-        createClient(config.url, config.key, {
+      .then(({ createClient }) => {
+        const made: SupabaseClient = createClient(config.url, config.key, {
           auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
           global: { fetch: timedFetch },
-        }),
-      )
+          realtime: lobbyRealtimeOptions(() => made),
+        });
+        return made;
+      })
       .catch((error: unknown) => {
         loading = null; // offline when first needed: load it again next time
         throw error;

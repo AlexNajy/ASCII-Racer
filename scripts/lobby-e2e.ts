@@ -5,9 +5,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { lobbyTransport } from '../src/app/lobbyChannelBrowser.ts';
+import { lobbyRealtimeOptions, lobbyTransport } from '../src/app/lobbyChannelBrowser.ts';
 import { peerIdFrom } from '../src/app/lobbyMember.ts';
-import { HOST_GRACE_MS, JOIN_TIMEOUT_MS, LobbySession, SETTINGS_MIN_GAP_MS, type LobbyStatus, type LobbyView } from '../src/app/lobbySession.ts';
+import { HOST_GRACE_MS, JOIN_TIMEOUT_MS, LobbySession, SETTINGS_MIN_GAP_MS, SETTINGS_TRACK_GAP_MS, type LobbyStatus, type LobbyView } from '../src/app/lobbySession.ts';
 import { defaultLobbySettings, MAX_PLAYERS, serialiseLobbySettings } from '../src/game/lobbySettings.ts';
 import { randomLobbyCode } from '../src/game/lobbyCode.ts';
 import { lobbyVersionKey } from '../src/game/lobbyVersion.ts';
@@ -37,7 +37,8 @@ interface Player {
 }
 
 function player(role: 'host' | 'guest', code: string, version = lobbyVersionKey(), codes: string[] = [], peer = peerIdFrom(random32), nickname = `p${peer.slice(0, 6)}`): Player {
-  const client = createClient(URL, KEY, { auth: { persistSession: false, autoRefreshToken: false } });
+  // The app's client options: oversized presence metas are dropped before the library's presence code.
+  const client: SupabaseClient = createClient(URL, KEY, { auth: { persistSession: false, autoRefreshToken: false }, realtime: lobbyRealtimeOptions(() => client) });
   clients.push(client);
   const deps = {
     transport: lobbyTransport(async () => client, peer),
@@ -247,4 +248,62 @@ test('oversized payloads, fifty fake members, join keys at the bounds and a sett
   const late = player('guest', code);
   await until('a late joiner refused: the fakes fill the lobby', status(late, 'full'));
   host.session.leave();
+});
+
+test("a host changing its settings six times in three seconds stays open; the guest ends with the latest", async () => {
+  const code = randomLobbyCode(Math.random);
+  const host = player('host', code);
+  await until('the host open', status(host, 'open'));
+  const guest = player('guest', code);
+  await until('the guest joined', status(guest, 'joined'));
+  const statuses = new Set<string>();
+  const watching = setInterval(() => statuses.add(`${host.view().status}/${guest.view().status}`), 20);
+  let last = defaultLobbySettings(1);
+  for (let seed = 1; seed <= 6; seed++) {
+    last = defaultLobbySettings(5000 + seed);
+    host.session.setSettings(last);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  await until('the guest sees the latest settings', () => guest.view().settingsText === serialiseLobbySettings(last), SETTINGS_TRACK_GAP_MS + SETTINGS_MIN_GAP_MS + WAIT_MS);
+  // The server's refusal would show only as a track timing out (10 s) and the guest closing after its grace.
+  await new Promise((resolve) => setTimeout(resolve, 12_000));
+  clearInterval(watching);
+  assert.deepEqual([...statuses], ['open/joined']);
+  for (const p of [host, guest]) p.session.leave();
+});
+
+test("a member's 50 000-key meta never reaches the library's presence state of a player; honest members come and go", async () => {
+  const code = randomLobbyCode(Math.random);
+  const host = player('host', code);
+  await until('the host open', status(host, 'open'));
+  const guest = player('guest', code);
+  await until('the guest joined', status(guest, 'joined'));
+  // Raw clients without a presence listener get no presence: only the players' libraries see the meta.
+  const quiet = async (key: string) => {
+    const client = createClient(URL, KEY, { auth: { persistSession: false, autoRefreshToken: false } });
+    clients.push(client);
+    const channel = client.channel(`lobby:${code}`, { config: { presence: { key } } });
+    await new Promise<void>((resolve, reject) => channel.subscribe((s) => (s === 'SUBSCRIBED' ? resolve() : s !== 'CLOSED' && reject(new Error(s)))));
+    return channel;
+  };
+  const hostile = await quiet('hostile');
+  const meta = Object.fromEntries(Array.from({ length: 50_000 }, (_, i) => [`k${i}`, i]));
+  assert.equal(await hostile.track(meta), 'ok');
+  // Presence reaches every player in the server's order: once this honest fake is seen, the hostile meta was handled.
+  const fakePeer = 'cccccccccccc5000';
+  const marker = await quiet(fakePeer);
+  assert.equal(await marker.track({ peer: fakePeer, role: 'guest', nickname: 'marker', shape: 'coupe', color: 'ember', version: lobbyVersionKey(), joined: Date.now() }), 'ok');
+  for (const p of [host, guest]) await until('the marker seen', () => p.view().members.some((m) => m.peer === fakePeer));
+  for (const p of [host, guest]) {
+    const state = p.client.getChannels()[0].presenceState();
+    assert.ok(!('hostile' in state), 'the library never held the hostile meta');
+    assert.ok(fakePeer in state);
+  }
+  await hostile.untrack();
+  await marker.untrack();
+  for (const p of [host, guest]) await until('the marker gone', () => !p.view().members.some((m) => m.peer === fakePeer));
+  assert.equal(host.view().status, 'open');
+  assert.equal(guest.view().status, 'joined');
+  assert.equal(host.view().members.length, 2);
+  for (const p of [host, guest]) p.session.leave();
 });

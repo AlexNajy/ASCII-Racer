@@ -29,6 +29,7 @@ import {
   SEATS_BURST,
   SEATS_REFILL_MS,
   SETTINGS_MIN_GAP_MS,
+  SETTINGS_TRACK_GAP_MS,
   type LobbyChannel,
   type LobbyChannelHandlers,
   type LobbySelf,
@@ -60,6 +61,8 @@ class Clock implements Timer {
   }
 }
 
+const TRACK_TIMEOUT_MS = 10_000; // the library's push timeout
+
 async function flush() {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 }
@@ -76,6 +79,13 @@ class Server {
   late = false;
   opened: string[] = [];
   refs = 0;
+  // The Realtime server's rate limit, as measured locally: past `tracks` tracks of one peer within `windowMs`, its
+  // tracks go unanswered (time out after TRACK_TIMEOUT_MS) for `blockMs`.
+  limit: { clock: Clock; tracks: number; windowMs: number; blockMs: number } | null = null;
+  tracksOf = new Map<string, number[]>();
+  blockedUntil = new Map<string, number>();
+  refused = 0;
+  tracks: { peer: string; settings: unknown; at: number }[] = []; // every track asked for while `limit` is set
   open(code: string, handlers: LobbyChannelHandlers): FakeChannel {
     this.opened.push(code);
     const channel = new FakeChannel(this, code, handlers);
@@ -150,6 +160,20 @@ class FakeChannel implements LobbyChannel {
   }
   async track(presence: LobbyPresence | Record<string, unknown>) {
     if (this.closed || this.stalled || !this.server.channels.get(this.code)?.has(this)) return false;
+    const limit = this.server.limit;
+    if (limit) {
+      const peer = String(presence.peer);
+      const now = limit.clock.time;
+      const times = (this.server.tracksOf.get(peer) ?? []).filter((at) => at > now - limit.windowMs);
+      times.push(now);
+      this.server.tracks.push({ peer, settings: presence.settings, at: now });
+      this.server.tracksOf.set(peer, times);
+      if (times.length > limit.tracks) this.server.blockedUntil.set(peer, now + limit.blockMs);
+      if ((this.server.blockedUntil.get(peer) ?? -Infinity) > now) {
+        this.server.refused++;
+        return new Promise<boolean>((resolve) => limit.clock.set(() => resolve(false), TRACK_TIMEOUT_MS));
+      }
+    }
     this.place(presence);
     this.server.changed(this.code);
     return true;
@@ -677,6 +701,80 @@ describe('lobby session', () => {
       await clock.advance(1);
       expect(server.opened).toHaveLength(2);
     }
+  });
+
+  describe("a host's settings changes against the server's track limit (5 within 10 s, then none answered for 70 s)", () => {
+    const limited = async () => {
+      const server = new Server();
+      const clock = new Clock();
+      server.limit = { clock, tracks: 5, windowMs: 10_000, blockMs: 70_000 };
+      const host = await hostOn(server, clock);
+      const guest = await guestOn(server, clock);
+      await clock.advance(20_000); // the join's tracks are out of the window
+      const hostTracks = () => server.tracks.filter((track) => track.peer === host.view().self);
+      const statuses = new Set<string>();
+      const watch = async (ms: number) => {
+        for (let t = 0; t < ms; t += 250) {
+          await clock.advance(250);
+          statuses.add(`${host.view().status}/${guest.view().status}`);
+        }
+      };
+      return { server, clock, host, guest, hostTracks, statuses, watch };
+    };
+    const seeded = (seed: number) => ({ ...SETTINGS, seed });
+
+    it('six changes in three seconds: the host stays open, guests stay and end with the latest settings', async () => {
+      const { server, host, guest, statuses, watch } = await limited();
+      for (let seed = 1; seed <= 6; seed++) {
+        host.setSettings(seeded(seed));
+        await watch(500);
+      }
+      await watch(90_000);
+      expect([...statuses]).toEqual(['open/joined']);
+      expect(server.refused).toBe(0);
+      expect(guest.view().settings).toEqual(seeded(6));
+    });
+
+    it('the first change after a quiet time is tracked at once, later ones within the gap become one track with the newest', async () => {
+      const { host, hostTracks, watch, clock } = await limited();
+      const before = hostTracks().length;
+      host.setSettings(seeded(1));
+      await clock.advance(0);
+      expect(hostTracks().slice(before).map((t) => t.settings)).toEqual([serialiseLobbySettings(seeded(1))]);
+      host.setSettings(seeded(2));
+      host.setSettings(seeded(3));
+      await clock.advance(SETTINGS_TRACK_GAP_MS - 1);
+      expect(hostTracks().length - before).toBe(1);
+      await watch(3 * SETTINGS_TRACK_GAP_MS);
+      const sent = hostTracks().slice(before);
+      expect(sent.map((t) => t.settings)).toEqual([serialiseLobbySettings(seeded(1)), serialiseLobbySettings(seeded(3))]);
+      expect(sent[1].at - sent[0].at).toBe(SETTINGS_TRACK_GAP_MS);
+    });
+
+    it('a held track and a reconnect: the reconnect carries the newest settings, the held one never fires after it', async () => {
+      const { server, host, guest, hostTracks, watch, clock } = await limited();
+      host.setSettings(seeded(1));
+      host.setSettings(seeded(2)); // held
+      await clock.advance(0);
+      const before = hostTracks().length;
+      server.drop(server.live('ABCDEF').find((c) => c.payload?.peer === host.view().self)!);
+      await watch(RETRY_DELAYS_MS[0] * 2);
+      expect(host.view().status).toBe('open');
+      await watch(3 * SETTINGS_TRACK_GAP_MS);
+      expect(hostTracks().slice(before).map((t) => t.settings)).toEqual([serialiseLobbySettings(seeded(2))]);
+      expect(guest.view().settings).toEqual(seeded(2));
+    });
+
+    it('leaving with a track held: nothing is tracked after', async () => {
+      const { host, hostTracks, clock } = await limited();
+      host.setSettings(seeded(1));
+      host.setSettings(seeded(2));
+      await clock.advance(0);
+      const before = hostTracks().length;
+      host.leave();
+      await clock.advance(3 * SETTINGS_TRACK_GAP_MS);
+      expect(hostTracks().length).toBe(before);
+    });
   });
 
   it("a host reconnects, then changes the settings: seated guests take them, once", async () => {

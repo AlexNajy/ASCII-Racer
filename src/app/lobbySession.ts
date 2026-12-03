@@ -97,6 +97,10 @@ export const HOST_SILENT_MS = 15_000;
 export const PROBE_REPLY_MS = 4_000;
 export const CLOSE_HEARD_MS = 3_000; // a host's close counts if its presence leaves within this
 export const SETTINGS_MIN_GAP_MS = 4_000; // a guest takes the host's settings at most this often, the latest winning
+// The server takes only about 5 tracks from one client in a short window (the next go unanswered for over a minute;
+// one every 4 s is fine), so a host's settings are tracked at most this often: the first change at once, later ones
+// held, the newest winning.
+export const SETTINGS_TRACK_GAP_MS = 4_000;
 export const MAX_SCANNED_METAS = 256; // read per presence sync, the newest
 export const MAX_NEW_METAS = 32; // parsed per presence sync; the rest shortly after
 export const MORE_METAS_MS = 50;
@@ -126,6 +130,7 @@ export class LobbySession {
   private settingsText: string | null;
   private settings: LobbySettings | null;
   private pendingSettings: LobbySettings | null = null;
+  private settingsHeld = false; // a host's settings changed within SETTINGS_TRACK_GAP_MS of its last settings track
   private joined: number | null = null; // the join order key, kept across reconnects
   private channel: LobbyChannel | null = null;
   private synced = false; // the channel's first presence arrived
@@ -207,8 +212,20 @@ export class LobbySession {
     if (this.role !== 'host' || this.ended) return;
     this.settings = settings;
     this.settingsText = serialiseLobbySettings(settings);
-    if (this.tracked) void this.track();
+    if (this.tracked) this.trackSettings();
     this.changed();
+  }
+
+  private trackSettings(): void {
+    if (this.pending('settingsTrack')) {
+      this.settingsHeld = true;
+      return;
+    }
+    this.settingsHeld = false;
+    void this.track();
+    this.later('settingsTrack', SETTINGS_TRACK_GAP_MS, () => {
+      if (this.settingsHeld && this.tracked) this.trackSettings();
+    });
   }
 
   // A broadcast to everyone else on the channel; false when not connected.
@@ -317,7 +334,8 @@ export class LobbySession {
   // The channel failed or dropped: keep going and try again after a growing delay, with jitter.
   private lost(): void {
     this.drop();
-    for (const name of ['connect', 'beat', 'silent', 'probeReply', 'hostGone', 'more']) this.cancel(name);
+    for (const name of ['connect', 'beat', 'silent', 'probeReply', 'hostGone', 'more', 'settingsTrack']) this.cancel(name);
+    this.settingsHeld = false; // the reconnect's track carries the newest settings
     if (this.role === 'host' && !this.opened && this.tries + 1 >= MAX_CONNECT_TRIES) return this.end('unavailable');
     if (this.status === 'open' || this.status === 'joined') this.set('reconnecting');
     if (this.role === 'guest' && this.status === 'reconnecting' && !this.pending('guestLost')) {

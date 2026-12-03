@@ -796,3 +796,16 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
 - One finding is unsettled and goes to a builder to reproduce: whether a short cut of only a guest's websocket takes its car (two scouts saw opposite things).
 - Next: step 22's first sub-step, presence that freezes a lobby.
 
+## 2026-12-03: step 22, presence that freezes a lobby
+
+- The Mac slept twice while this was being built (lid closed, on battery, about 02:25 to 10:45) and cut the builder off both times; it was resumed from its uncommitted work each time and ran every check again from the start.
+- Built by a builder (opus), each defect first as a failing test.
+  - A hostile presence meta: supabase-js is given a `decode` option (`lobbyRealtimeOptions`, `lobbyChannelBrowser.ts`) that runs the library's own decoder and then takes oversized or malformed metas out of `presence_state` and `presence_diff` frames on lobby topics (`presenceFrames.ts`), by the same `smallMeta` rule the transport already had, before the library's presence code copies them. Honest members get the same events in the same order; the hostile member is simply not there, as before.
+  - Settings changes: `SETTINGS_TRACK_GAP_MS` (4 s). The first change is tracked at once, later ones within the gap are held and the newest goes out when it ends; a dropped channel or leaving cancels a held one.
+- Measured, by the builder and again by the reviewer on its own builds (real headless Chrome, local stack, a 50 000-key meta of 728 KB from another member): one long task of 53 to 80 ms per presence frame before, none after (frames at most 17 ms). The scout's 578 to 657 ms was on a page made busy by its earlier probes: the defect was real but about a tenth as bad as the roadmap entry says. Six settings changes in 3 s on the real local server: the host went `reconnecting` before, stays `open` now and the guest ends with the latest settings.
+- Review: `pass`. It read the decoder seam in the installed realtime-js (called for every frame before anything else; heartbeats, replies and broadcasts pass untouched; the supabase chunk is byte-identical and still loaded lazily), stressed the filter (1 000 000 keys, a 5 MB string, 100 000 metas, nesting 10 000 deep: no throw, linear, under the parse's own cost), reverted the fix in a copy to see each new test fail for the right reason, and counted the tracks: at most 4 in any 10 s against the server's 5. Two sentences in `docs/lobbies.md` corrected by the lead after it (what the hold costs a guest: up to about 8 s for the newest of several quick changes, 4 s before; the older 1 MB note).
+- Checked: `npm run backend:test` green for the builder and the reviewer; `npm run check` by the lead (1345 tests).
+- No version constant changed; old and new pages share a lobby.
+- Decision in `SPEC.md`. To `docs/improvements.md`: a settings change made while a connect track is in flight is not sent (older than this step); the decoder depends on the library's protocol 2 serializer.
+- Next: a lobby after a network drop.
+

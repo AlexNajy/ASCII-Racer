@@ -68,6 +68,8 @@ Known, worth doing, not yet in the roadmap. The next round's triage takes from h
 - (round 2) Closing the audio context on a dead page (`Audio.stop()`, step 21) cuts the sound with no fade: a click. A 20 ms ramp of the master gain before `close()` would do.
 - (round 2) What the city build still copies after step 22's two changes: the builders' own spreads and `flatMap`s (`shop` 14 %, `midRises` 10 %, `shopRow` and `storefronts` 10 %), perhaps another 10 to 15 % over about 20 files.
 - (round 2) The frame in which a lobby fills is still long after the meshes are made early (first-time code and GC, and a 19 ms task for the guest's first 8-car prediction just before it). One mesh a frame, or warming the prediction, would spread it at 4× CPU.
+- (round 2, found in step 22) A host's settings change made while its connect or reconnect track is still in flight is not tracked (`setSettings` in `lobbySession.ts` tracks only when `tracked`), so guests keep the old settings until the next change. Older than step 22. Right: the track in flight is followed by one with the newest settings.
+- (round 2, found in step 22) The presence decoder (`lobbyRealtimeOptions`) always uses the library's protocol 2 serializer; if supabase-js changed its default protocol, every Realtime frame would throw, and only `npm run backend:test` (the real server) would notice, not `npm run check` (its fake socket sends protocol 2 frames). Worth a look at every supabase-js update.
 
 ## Left, with the reason
 
@@ -85,6 +87,7 @@ Known, worth doing, not yet in the roadmap. The next round's triage takes from h
 - (round 2) Step 21 cost nothing a player can measure: every frame and load budget holds, the per-frame allocation is the same function for function, the bundle grew by 2.7 KB gzip.
 - (round 2) A 10-minute real lobby (1× CPU, a race every 3 minutes) grows by about 0.1 MB of heap a minute with no long task; the daily's results board refreshing for 150 s stays in budget. Nothing to build.
 - (round 2) Everything of the sound that could be measured is as decided, except the click under "later round".
+- (round 2, step 22) The presence filter bounds one meta, not how many presence keys or metas a frame holds: 100 000 honest-shaped keys cost 155 ms of filtering on top of the 287 ms the library's parse takes anyway. The server, not the page, is where a lobby of 100 000 presences has to be refused.
 
 ## Never checked
 
