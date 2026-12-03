@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defaultLobbySettings, MAX_PLAYERS, serialiseLobbySettings } from '../game/lobbySettings.ts';
-import { lobbyOrder, MAX_JOINED, MAX_META_FIELDS, MAX_META_TEXT, parseLobbyMember, peerIdFrom, PEER_ID_LENGTH, shownMembers, smallMeta, type LobbyMember } from './lobbyMember.ts';
+import { lobbyOrder, MAX_JOINED, MAX_META_FIELDS, MAX_META_TEXT, parseLobbyMember, peerIdFrom, PEER_ID_LENGTH, seatList, shownMembers, smallMeta, type LobbyMember } from './lobbyMember.ts';
 
 const GUEST = { peer: '0123456789abcdef', role: 'guest', nickname: 'Alex', shape: 'van', color: 'ember', version: 1, joined: 5 };
 const HOST = { ...GUEST, peer: 'ffffffffffffffff', role: 'host', joined: 9, settings: serialiseLobbySettings(defaultLobbySettings(3)) };
@@ -37,6 +37,20 @@ describe('lobby members', () => {
       expect(parseLobbyMember({ ...HOST, settings })).toBeNull();
     }
     for (const value of [null, 3, 'text', [GUEST]]) expect(parseLobbyMember(value)).toBeNull();
+  });
+
+  it("a host's seating mark is true or absent, never a guest's; the seats in its beats: up to MAX_PLAYERS - 1 peer ids, none twice", () => {
+    expect(parseLobbyMember({ ...HOST, seating: true })?.seating).toBe(true);
+    expect(parseLobbyMember(HOST)?.seating).toBeUndefined();
+    for (const seating of [false, 1, 'true', null]) expect(parseLobbyMember({ ...HOST, seating })).toBeNull();
+    expect(parseLobbyMember({ ...GUEST, seating: true })).toBeNull();
+    const seats = Array.from({ length: MAX_PLAYERS - 1 }, (_, i) => i.toString(16).padStart(PEER_ID_LENGTH, 'a')).join('');
+    expect(seatList(seats)).toHaveLength(MAX_PLAYERS - 1);
+    expect(seatList('')).toEqual([]);
+    expect(seatList(GUEST.peer + HOST.peer)).toEqual([GUEST.peer, HOST.peer]);
+    for (const wrong of [3, null, undefined, `${seats}${GUEST.peer}`, GUEST.peer.repeat(2), GUEST.peer.slice(1), 'G'.repeat(PEER_ID_LENGTH), 'a'.repeat(1_000_000)]) {
+      expect(seatList(wrong), String(wrong).slice(0, 40)).toBeNull();
+    }
   });
 
   it('accepts the largest join key', () => {

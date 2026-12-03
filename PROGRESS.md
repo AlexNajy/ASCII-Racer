@@ -748,3 +748,15 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
 - What the decision allows, said plainly for the owner: a fresh identity can post a finishing run to yesterday's board without having started yesterday. It must still be driven on that day's route by the server's replay, which is all the server ever promised, and an identity costs nothing.
 - Two small notes went to `docs/improvements.md` (the client still waits for `start-attempt` before sending; one end-to-end assertion could be stronger).
 - The hosted project was not touched. Next: lobby links that don't come back.
+
+## 2026-12-02: step 21, lobby links that don't come back
+
+- Built by a builder (opus), each defect first as a failing test from the scout's probes.
+  - A forged offer: `peerMesh.ts` no longer lets an offer replace an open link (a newer one is held 10 s and taken if the link is lost), and an answerer forgets the epoch it took when the attempt fails or the link is lost. Honest restarts got better too: a host that reloads silently with a lower epoch reconnects in 16 s where the old code never did.
+  - The last place: the host's beats carry the guests it shows (`seats`), and a guest is seated once listed, `full` once the list is full of present members without it. Six cases × 28 delivery orders on a fake server that can deliver late and out of order. A first design put the list into presence and failed the real-browser tests: the local Realtime stops answering a client after about 5 tracks in a short window.
+  - A guest without a simulation: reproduced; `LobbyView.host` is remembered while the host's presence is away and `startLobbyNet` uses it.
+- Review: `fix` for one thing: a lobby whose host's network had died told a joiner `lobby full` after 10 s. Repaired (opus): `full` at the timeout only when the lobby is known to be full, else `no lobby with that code` as before; two new tests fail on the old condition. A note that promised 15 s for a link to come back after a forger stops now says what is true (up to about 90 s, longer after a long attack). What held in review: 2000 fuzzed beat and probe payloads without a throw, a seated guest can't be unseated by a forged list, held offers bounded at one per link, mixed old and new pages join by the old rule.
+- Checked: `npm run backend:test` green for the builder, the reviewer and the repair (lobby presence, the mesh and lobby races in real browsers); `npm run check` by the lead (1306 tests); the repaired rule read.
+- No `LOBBY_VERSION`, `LOBBY_NET_VERSION` or `SIMULATION_VERSION` change; two optional fields were added on the channel (`seating` in the host's presence, `seats` in its beats), which old pages ignore.
+- For a later round (`docs/improvements.md`): the host tracks on every settings change and the server takes about 5 tracks in a short window.
+- Decision in `SPEC.md`. Next: the picture after a zoom, and a page that can't draw.

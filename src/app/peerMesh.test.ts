@@ -10,6 +10,8 @@ import {
   DISCONNECT_GRACE_MS,
   FAILED_RETRY_MS,
   HEALTHY_MS,
+  HELD_OFFER_MS,
+  MAX_ATTEMPT,
   MAX_FAILED_RETRY_MS,
   PENDING_OFFER_MS,
   ICE_GATHER_MS,
@@ -502,8 +504,13 @@ describe('PeerMesh', () => {
     await net.clock.advance(0);
     expect(net.conns.length).toBe(conns);
     expect(allOpen(meshes, 2)).toBe(true);
-    // A newer one replaces the link (the offerer restarted); a second within the gap is dropped.
+    // A newer one waits while the link is open and replaces it once it is lost (the offerer restarted while its old
+    // connection still looked alive); a second within the gap is dropped.
     meshes[1].signal(OFFER_EVENT, { ...offer.payload, attempt: 5, sdp: `offer ${net.conns[0].id}` });
+    await flush();
+    expect(net.conns.length).toBe(conns);
+    expect(allOpen(meshes, 2)).toBe(true);
+    net.live().find((c) => c.owner === peer(2))!.setState('failed');
     meshes[1].signal(OFFER_EVENT, { ...offer.payload, attempt: 6 });
     await flush();
     expect(net.conns.length).toBe(conns + 1);
@@ -826,5 +833,120 @@ describe('PeerMesh', () => {
     expect(allOpen(meshes, 2)).toBe(true);
     await net.clock.advance(ATTEMPT_MS * 2);
     expect(net.count(OFFER_EVENT)).toBe(2);
+  });
+
+  describe('offers under the host\'s id from someone else', () => {
+    const HOST_EPOCH = 1_800_000_000_000; // main.ts: the clock at the mesh's start
+    const forgeries = [
+      { name: 'a huge epoch', epoch: 2 ** 42, attempt: 1 },
+      { name: "the host's real epoch and a huge attempt", epoch: HOST_EPOCH, attempt: MAX_ATTEMPT },
+    ];
+    const cases = forgeries.flatMap((forgery) => [false, true].map((hanging) => ({ ...forgery, hanging })));
+    const label = (c: { name: string; hanging: boolean }) => `${c.name}, ${c.hanging ? 'a connection that never completes' : 'refused at once'}`;
+
+    async function star(net = new Net()) {
+      const members = lobby(2);
+      const host = net.mesh(members[0].peer, HOST_EPOCH, 'star');
+      const guest = net.mesh(members[1].peer, HOST_EPOCH + 1, 'star');
+      for (const mesh of [host, guest]) mesh.members(members);
+      await net.clock.advance(PING_MS * 2);
+      expect(allOpen([host, guest], 2)).toBe(true);
+      return { net, members, host, guest, link: () => guest.peers().get(peer(1))!.state };
+    }
+
+    // From anyone with the lobby code: an offer to the guest under the host's id. Hanging: its SDP is a connection's
+    // that never completes, so the guest's attempt runs until ATTEMPT_MS; else one the guest refuses at once.
+    function forge(net: Net, guest: PeerMesh, { epoch, attempt, hanging }: { epoch: number; attempt: number; hanging: boolean }) {
+      let sdp = 'offer 999999';
+      if (hanging) {
+        const bogus = new FakeConn(net, peer(66), peer(2), { state() {}, gathered() {}, channel() {} });
+        net.conns.push(bogus);
+        sdp = `offer ${bogus.id}`;
+      }
+      guest.signal(OFFER_EVENT, { from: peer(1), to: peer(2), epoch, attempt, sdp });
+    }
+
+    const drop = (net: Net) => net.live().find((c) => c.owner === peer(2) && c.peer === peer(1))!.setState('failed');
+
+    async function untilOpen(net: Net, link: () => string, limit: number): Promise<number> {
+      let elapsed = 0;
+      while (link() !== 'open' && elapsed < limit) {
+        await net.clock.advance(100);
+        elapsed += 100;
+      }
+      return elapsed;
+    }
+
+    for (const c of cases) {
+      it(`never cut an open link, however often: ${label(c)}; a real drop after it reconnects as usual`, async () => {
+        const { net, guest, link } = await star();
+        const guestConns = () => net.conns.filter((conn) => conn.owner === peer(2)).length;
+        const conns = guestConns();
+        for (let t = 0; t < 60_000; t += 3_000) {
+          forge(net, guest, c);
+          await net.clock.advance(3_000);
+          expect(link()).toBe('open');
+        }
+        expect(guestConns()).toBe(conns);
+        await net.clock.advance(HELD_OFFER_MS);
+        const offers = net.count(OFFER_EVENT);
+        drop(net);
+        await net.clock.advance(RETRY_DELAYS_MS[0] * 2);
+        expect(link()).toBe('open');
+        expect(net.count(OFFER_EVENT)).toBe(offers + 1);
+      });
+
+      it(`taken while the link is down, the host's next offer is still taken: ${label(c)}`, async () => {
+        const { net, guest, link } = await star();
+        drop(net);
+        forge(net, guest, c);
+        const elapsed = await untilOpen(net, link, 10 * 60_000);
+        expect(link()).toBe('open');
+        // The forged attempt runs out, the host's attempt that it shut out too, then its retry.
+        expect(elapsed).toBeLessThanOrEqual(ATTEMPT_MS + RETRY_DELAYS_MS[1] * (1 + RETRY_JITTER / 2) + ATTEMPT_MS);
+      });
+
+      it(`repeated every few seconds while the link is down: back once it stops: ${label(c)}`, async () => {
+        const { net, guest, link } = await star();
+        drop(net);
+        for (let t = 0, k = 0; t < 120_000; t += 3_000, k++) {
+          forge(net, guest, c.attempt < MAX_ATTEMPT ? { ...c, attempt: c.attempt + k } : { ...c, epoch: c.epoch + k }); // newer every time
+          await net.clock.advance(3_000);
+        }
+        // The host's pause after a failed round is the mesh's own retry time.
+        const elapsed = await untilOpen(net, link, 10 * 60_000);
+        expect(link()).toBe('open');
+        expect(elapsed).toBeLessThanOrEqual(ATTEMPT_MS + FAILED_RETRY_MS + ATTEMPT_MS);
+      });
+
+      it(`an honest host that restarts after one (a new mesh, a smaller epoch than a forged one) connects: ${label(c)}`, async () => {
+        const { net, members, host, guest, link } = await star();
+        drop(net);
+        forge(net, guest, c);
+        await net.clock.advance(1_000);
+        host.close();
+        const again = net.mesh(peer(1), HOST_EPOCH + 10, 'star');
+        again.members(members);
+        const elapsed = await untilOpen(net, link, 10 * 60_000);
+        expect(link()).toBe('open');
+        expect(allOpen([again, guest], 2)).toBe(true);
+        expect(elapsed).toBeLessThanOrEqual(2 * ATTEMPT_MS + RETRY_DELAYS_MS[0] * 2);
+      });
+    }
+
+    it("an offerer whose side went down while the answerer's still looked open: its offer waits and is taken at once when the link is lost", async () => {
+      const { net, host, link } = await star();
+      const hostConn = net.live().find((c) => c.owner === peer(1))!;
+      for (const channel of hostConn.channels) channel.twin = null; // its close and its pongs never arrive
+      hostConn.setState('failed');
+      expect(host.peers().get(peer(2))!.state).toBe('connecting');
+      await net.clock.advance(RETRY_DELAYS_MS[0] * 2);
+      expect(link()).toBe('open'); // the offer waits
+      expect(net.count(OFFER_EVENT)).toBe(2);
+      await net.clock.advance(SILENT_MS + PING_MS);
+      expect(allOpen([host], 2)).toBe(true);
+      expect(link()).toBe('open');
+      expect(net.count(OFFER_EVENT)).toBe(2);
+    });
   });
 });

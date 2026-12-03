@@ -7,6 +7,7 @@ import {
   MAX_JOINED,
   parseLobbyMember,
   sameMember,
+  seatList,
   shownMembers,
   type LobbyMember,
   type LobbyPresence,
@@ -73,6 +74,7 @@ export interface LobbyView {
   status: LobbyStatus;
   members: LobbyMember[]; // in order, at most MAX_PLAYERS; always holds the player (and a guest's host once seen)
   self: string; // the player's peer id
+  host: string | null; // the host's peer id: the player's own as host, a guest's from its first sight, kept while its presence is away
   settings: LobbySettings | null; // the host's; for a guest null until joined
   settingsText: string | null;
 }
@@ -99,10 +101,22 @@ export const MAX_SCANNED_METAS = 256; // read per presence sync, the newest
 export const MAX_NEW_METAS = 32; // parsed per presence sync; the rest shortly after
 export const MORE_METAS_MS = 50;
 export const PROBE_ANSWER_GAP_MS = 1_000; // a host answers at most one probe this often, by deps.now()
+// A guest takes its seat only once its host lists it among the guests it shows, so two joiners for the last place end
+// alike on every page. The list goes in the host's beats (`seats`), not its presence: the server takes only a few
+// tracks from one client (5 at once locally) and then stops answering it. A change of the list is beaten at once,
+// SEATS_BURST at once, then one per SEATS_REFILL_MS by the clock; the regular beats carry it anyway.
+export const SEATS_BURST = MAX_PLAYERS;
+export const SEATS_REFILL_MS = 250;
 export const BEAT_EVENT = 'beat';
 export const CLOSE_EVENT = 'close'; // the host leaving on purpose: closes at once when its presence goes too
 export const PROBE_EVENT = 'probe';
 const SESSION_EVENTS = [BEAT_EVENT, CLOSE_EVENT, PROBE_EVENT];
+
+// The host a lobby simulation links to as the game enters the lobby: the player as host, else the session's host,
+// whose presence may be away for a moment (its reconnect, the grace) while the session stays joined.
+export function lobbyNetHost(role: LobbyRole, self: string, view: LobbyView | null): string | null {
+  return role === 'host' ? self : (view?.host ?? null);
+}
 
 export class LobbySession {
   private readonly deps: LobbySessionDeps;
@@ -132,6 +146,10 @@ export class LobbySession {
   private ended = false;
   private cancels = new Map<string, () => void>();
   private cached: LobbyView | null = null;
+  private seatsBeaten: string | null = null; // the host's seats in its last beat
+  private seatTokens = SEATS_BURST;
+  private seatsAt = -Infinity;
+  private hostSeats: string[] | null = null; // a guest's: the seats in its host's latest beat
 
   private constructor(deps: LobbySessionDeps, role: LobbyRole, code: string, settings: LobbySettings | null) {
     this.deps = deps;
@@ -151,7 +169,7 @@ export class LobbySession {
   static guest(deps: LobbySessionDeps, code: string): LobbySession {
     const session = new LobbySession(deps, 'guest', code, null);
     session.later('join', JOIN_TIMEOUT_MS, () => {
-      if (session.status === 'joining') session.end(session.synced ? 'notFound' : 'unavailable');
+      if (session.status === 'joining') session.end(session.knownFull() ? 'full' : session.synced ? 'notFound' : 'unavailable');
     });
     session.connect();
     return session;
@@ -166,11 +184,22 @@ export class LobbySession {
   private makeView(): LobbyView {
     const self: LobbyMember = { ...this.presence(), parsedSettings: this.role === 'host' ? this.settings : null };
     const host = this.role === 'host' ? self : this.hostMember();
-    const others = (host ? this.guests(host.version) : [...this.members.values()].filter((member) => member.role === 'guest')).sort(
-      (a, b) => (this.sightOf.get(a.peer) ?? 0) - (this.sightOf.get(b.peer) ?? 0),
-    );
+    const others = this.bySight(host ? this.guests(host.version) : [...this.members.values()].filter((member) => member.role === 'guest'));
     const members = shownMembers(self, host, others);
-    return { role: this.role, code: this.code, status: this.status, members, self: self.peer, settings: this.settings, settingsText: this.settingsText };
+    const hostPeer = this.role === 'host' ? self.peer : this.hostPeer;
+    return { role: this.role, code: this.code, status: this.status, members, self: self.peer, host: hostPeer, settings: this.settings, settingsText: this.settingsText };
+  }
+
+  private bySight(members: LobbyMember[]): LobbyMember[] {
+    return members.sort((a, b) => (this.sightOf.get(a.peer) ?? 0) - (this.sightOf.get(b.peer) ?? 0));
+  }
+
+  // The guests a host shows (shownMembers: the first seen), as its beats list them.
+  private seats(): string {
+    return this.bySight(this.guests(this.deps.self.version))
+      .slice(0, MAX_PLAYERS - 1)
+      .map((member) => member.peer)
+      .join('');
   }
 
   // The host changed the settings: guests rebuild the city when they see the new text.
@@ -205,7 +234,7 @@ export class LobbySession {
     const { peer, nickname, shape, color, version } = this.deps.self;
     const joined = this.joined ?? Math.min(MAX_JOINED, Math.max(0, this.deps.now()));
     const base = { peer, role: this.role, nickname, shape, color, version, joined };
-    return this.role === 'host' ? { ...base, settings: this.settingsText! } : base;
+    return this.role === 'host' ? { ...base, settings: this.settingsText!, seating: true } : base;
   }
 
   private hostMember(): LobbyMember | null {
@@ -373,6 +402,21 @@ export class LobbySession {
       return;
     }
     if (first) void this.track();
+    else if (this.tracked && this.channel && this.seats() !== this.seatsBeaten) {
+      // A changed list at once, from the presence handler (a hidden tab's timers run late); out of tokens, the next
+      // beat carries it. Its delivery is not the host's connection check, the regular beat is.
+      const now = this.deps.now();
+      this.seatTokens = Math.min(SEATS_BURST, this.seatTokens + Math.max(0, now - this.seatsAt) / SEATS_REFILL_MS);
+      this.seatsAt = now;
+      if (this.seatTokens < 1) return;
+      this.seatTokens--;
+      void this.channel.send(BEAT_EVENT, this.beatPayload()).catch(() => false);
+    }
+  }
+
+  private beatPayload(): Record<string, unknown> {
+    this.seatsBeaten = this.seats();
+    return { peer: this.deps.self.peer, seats: this.seatsBeaten };
   }
 
   private guestPresence(): void {
@@ -389,9 +433,11 @@ export class LobbySession {
     this.cancel('hostGone');
     if (!this.seated && host.version !== this.deps.self.version) return this.end('versionMismatch');
     const guests = this.guests(host.version);
+    const seats = host.seating ? this.hostSeats : null;
     if (!this.tracked) {
       if (this.tracking) return;
-      if (!this.seated && guests.length >= MAX_PLAYERS - 1) return this.end('full');
+      const taken = seats ? seats.filter((peer) => this.members.has(peer)).length : guests.length;
+      if (!this.seated && taken >= MAX_PLAYERS - 1) return this.end('full');
       // After everyone already here, so a joiner never takes the place of a member.
       const limit = this.deps.now() + JOINED_AHEAD_MS;
       const others = [host, ...guests].map((member) => member.joined).filter((joined) => joined <= limit);
@@ -399,16 +445,41 @@ export class LobbySession {
       void this.track();
       return;
     }
-    if (!this.ownSeen) return;
     if (!this.seated) {
-      const order = [host, ...guests, this.presence()].sort(lobbyOrder);
-      if (order.findIndex((member) => member.peer === this.deps.self.peer) >= MAX_PLAYERS) return this.end('full');
+      const seat = this.seat(host.seating === true, seats, host, guests);
+      if (seat === 'full') return this.end('full');
+      if (seat === 'wait') return;
       this.seated = true;
-    }
+    } else if (!this.ownSeen) return;
     this.takeSettings(host.parsedSettings);
     this.cancel('guestLost');
     if (this.status !== 'joined') this.listen();
     this.set('joined');
+  }
+
+  // Listed by the host: seated; the host's list full of members still here without the player: full. A host that
+  // doesn't beat its seats (an older page) is followed by lobby order once the player's own presence is back.
+  private seat(seating: boolean, seats: string[] | null, host: LobbyMember, guests: LobbyMember[]): 'seat' | 'full' | 'wait' {
+    const self = this.deps.self.peer;
+    if (seating) {
+      if (!seats) return 'wait';
+      if (seats.includes(self)) return 'seat';
+      return seats.length >= MAX_PLAYERS - 1 && seats.every((peer) => this.members.has(peer)) ? 'full' : 'wait';
+    }
+    if (!this.ownSeen) return 'wait';
+    const order = [host, ...guests, this.presence()].sort(lobbyOrder);
+    return order.findIndex((member) => member.peer === self) >= MAX_PLAYERS ? 'full' : 'seat';
+  }
+
+  // At the join timeout: full only by the host's last list, or for a host without one by lobby order without waiting
+  // for the player's own presence; a host that is there but silent is no lobby (its network may be gone).
+  private knownFull(): boolean {
+    const host = this.hostMember();
+    if (!host) return false;
+    const guests = this.guests(host.version);
+    if (host.seating) return this.seat(true, this.hostSeats, host, guests) === 'full';
+    const order = [host, ...guests, this.presence()].sort(lobbyOrder);
+    return order.findIndex((member) => member.peer === this.deps.self.peer) >= MAX_PLAYERS;
   }
 
   // The host's settings, canonical, at most once per SETTINGS_MIN_GAP_MS; a change in between waits, the latest wins.
@@ -437,7 +508,7 @@ export class LobbySession {
   private async beat(): Promise<void> {
     const channel = this.channel;
     if (!channel) return;
-    const ok = await channel.send(BEAT_EVENT, { peer: this.deps.self.peer }).catch(() => false);
+    const ok = await channel.send(BEAT_EVENT, this.beatPayload()).catch(() => false);
     if (this.ended || this.channel !== channel) return;
     if (!ok) return this.lost();
     this.later('beat', HOST_BEAT_MS, () => void this.beat());
@@ -455,11 +526,19 @@ export class LobbySession {
       const now = this.deps.now();
       if (event !== PROBE_EVENT || !this.tracked || !this.channel || Math.abs(now - this.answered) < PROBE_ANSWER_GAP_MS) return;
       this.answered = now;
-      void this.channel.send(BEAT_EVENT, { peer: this.deps.self.peer }).catch(() => false);
+      void this.channel.send(BEAT_EVENT, this.beatPayload()).catch(() => false);
       return;
     }
-    const peer = typeof payload === 'object' && payload !== null ? (payload as { peer?: unknown }).peer : undefined;
-    if (!this.seated || this.hostPeer === null || peer !== this.hostPeer) return;
+    const fields = typeof payload === 'object' && payload !== null ? (payload as { peer?: unknown; seats?: unknown }) : {};
+    if (this.hostPeer === null || fields.peer !== this.hostPeer) return;
+    if (!this.seated) {
+      const seats = event === BEAT_EVENT ? seatList(fields.seats) : null;
+      if (seats) {
+        this.hostSeats = seats;
+        this.guestPresence();
+      }
+      return;
+    }
     if (event === CLOSE_EVENT) {
       // Anyone can send this: it only shortens the grace once the host's presence has really gone.
       if (!this.hostMember()) return this.end('closed');

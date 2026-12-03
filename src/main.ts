@@ -46,7 +46,7 @@ import { shareLabel, shareText, type ShareFeedback } from './app/share.ts';
 import { browserBackend } from './app/dailyBackendBrowser.ts';
 import { lobbyTransport } from './app/lobbyChannelBrowser.ts';
 import { peerIdFrom } from './app/lobbyMember.ts';
-import { GUEST_ENDS, LobbySession, type GuestStatus, type LobbyStatus, type LobbyView } from './app/lobbySession.ts';
+import { GUEST_ENDS, LobbySession, lobbyNetHost, type GuestStatus, type LobbyStatus, type LobbyView } from './app/lobbySession.ts';
 import { joinLobbyKey, type JoinLobbyChange } from './app/joinLobbyMenu.ts';
 import { sampleCars, sampleLinks, sampleLobby, samplePeer } from './dev/sampleLobby.ts';
 import { sampleRace } from './dev/sampleRace.ts';
@@ -1134,7 +1134,7 @@ function lobbyInput(): number {
 }
 function startLobbyNet(state: Extract<GameState, { kind: 'lobby' }>) {
   stopLobbyNet();
-  const host = state.role === 'host' ? lobbyPeer : lobbySession?.view().members.find((member) => member.role === 'host')?.peer;
+  const host = lobbyNetHost(state.role, lobbyPeer, lobbySession?.view() ?? null);
   if (!host) return;
   lobbyLink = new LobbyLink({
     role: state.role,

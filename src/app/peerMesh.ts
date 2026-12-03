@@ -10,7 +10,10 @@ import { lobbyOrder, MAX_JOINED, validPeerId, type LobbyPresence } from './lobby
 // Of each pair the member earlier in lobby order offers, the other answers. No trickle ICE: candidates are gathered
 // for at most ICE_GATHER_MS and go inside the one offer and the one answer, so a pair costs two broadcasts. Offers
 // carry the offerer's mesh epoch and an attempt number; an answerer takes only offers newer than the last it took,
-// an offerer only the answer to its current attempt. Everything from the channel or a peer is untrusted and bounded.
+// an offerer only the answer to its current attempt. Everything from the channel or a peer is untrusted and bounded:
+// anyone with the lobby code can send an offer under another member's id, so an offer never tears down an open link
+// (it waits until that link is lost) and an answerer forgets the offer it took once that attempt fails or its link
+// is lost, so a forged offer's epoch can't shut out the real offerer's.
 
 export type LinkState = 'connecting' | 'open' | 'failed';
 
@@ -88,6 +91,9 @@ export const PENDING_OFFER_MS = 5_000; // an offer from a peer not (yet) a membe
 const MAX_PENDING_OFFERS = 8;
 export const OFFER_WAIT_MS = 30_000; // an answerer with no new offer this long while not open marks the link failed
 export const MIN_OFFER_GAP_MS = 500; // an answerer takes at most one offer per peer this often
+// An offer for a link that is open is kept this long and taken if the link is lost meanwhile (an offerer that tore its
+// side down: the answerer notices within SILENT_MS + PING_MS), still inside the offerer's ATTEMPT_MS.
+export const HELD_OFFER_MS = 10_000;
 export const DISCONNECT_GRACE_MS = 5_000; // a connection `disconnected` this long is torn down
 export const PING_MS = 1_000;
 export const SILENT_MS = 5_000; // nothing heard from an open link this long tears it down
@@ -141,6 +147,7 @@ interface Link {
   rounds: number; // offerer: failed rounds of MAX_TRIES since the link was last healthy
   absent: boolean; // open, its member missing from the list
   lastOffer: number; // answerer: when it took the last offer
+  held: { signal: Signal; at: number } | null; // answerer: a newer offer that came while the link was open
   heard: number;
   pings: Map<number, number>; // sequence number to send time
   pingSeq: number;
@@ -307,6 +314,7 @@ export class PeerMesh {
       rounds: 0,
       absent: false,
       lastOffer: -Infinity,
+      held: null,
       heard: 0,
       pings: new Map(),
       pingSeq: 0,
@@ -424,11 +432,18 @@ export class PeerMesh {
     });
   }
 
-  private takeOffer(link: Link, { epoch, attempt, sdp }: Signal): void {
+  private takeOffer(link: Link, signal: Signal): void {
     if (link.offerer) return;
+    const { epoch, attempt, sdp } = signal;
     const newer = epoch > link.epoch || (epoch === link.epoch && attempt > link.attempt);
     const now = this.deps.now();
-    if (!newer || now - link.lastOffer < MIN_OFFER_GAP_MS) return;
+    if (!newer) return;
+    if (link.state === 'open') {
+      link.held = { signal, at: now };
+      return;
+    }
+    if (now - link.lastOffer < MIN_OFFER_GAP_MS) return;
+    link.held = null;
     link.epoch = epoch;
     link.attempt = attempt;
     link.lastOffer = now;
@@ -447,6 +462,12 @@ export class PeerMesh {
       () => this.whenGathered(link, conn, () => this.sendDescription(link, conn, ANSWER_EVENT, epoch, attempt)),
       () => this.failed(link, conn),
     );
+  }
+
+  private heldOffer(link: Link): void {
+    const held = link.held;
+    link.held = null;
+    if (held && this.deps.now() - held.at <= HELD_OFFER_MS) this.takeOffer(link, held.signal);
   }
 
   private takeAnswer(link: Link, { epoch, attempt, sdp }: Signal): void {
@@ -549,6 +570,11 @@ export class PeerMesh {
     const wasOpen = link.state === 'open';
     this.teardown(link);
     link.tries++;
+    if (!link.offerer) {
+      // Whatever offer comes next is taken, so one that was forged can't outrank the real offerer's.
+      link.epoch = -1;
+      link.attempt = 0;
+    }
     if (link.tries >= MAX_TRIES) {
       this.setState(link, 'failed');
       for (const name of ['wait', 'retry']) this.cancel(link, name);
@@ -557,11 +583,13 @@ export class PeerMesh {
           link.tries = 0;
           this.offer(link);
         });
+      else this.heldOffer(link);
       return;
     }
     this.setState(link, 'connecting');
     if (!link.offerer) {
       if (wasOpen || !link.timers.has('wait')) this.waitForOffer(link);
+      this.heldOffer(link);
       return;
     }
     const base = RETRY_DELAYS_MS[Math.min(link.tries - 1, RETRY_DELAYS_MS.length - 1)];
