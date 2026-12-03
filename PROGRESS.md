@@ -779,3 +779,20 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
 - Nobody has heard any of it: measured, not listened to.
 - Step 21 is complete: eight sub-steps, each built, reviewed and checked. Reviews returned `fix` on six of the eight first tries (one a missing `SPEC.md` line that was the lead's to write); every repair is described in the entries above. Tests went from 1201 to 1324.
 - Next: the pull request `Step 21: Improvements 1`. Its merge deploys two migrations (`runs` closed to the browser's roles, `store_run` making the attempt) and the functions to the hosted project before the site, as every merge does. Then round 2, which starts from the 20 items waiting in `docs/improvements.md`.
+
+## 2026-12-03: step 21 merged and live; round 2 scouted and sorted
+
+- Pull request #25 (`Step 21: Improvements 1`): CI green (check, backend, hosted dry run), merged with a merge commit (`5b325dd`). The deploy ran the two migrations and the functions on the hosted project, then published the site; the live page was opened in headless Chrome (title, canvas, no errors, the new build, the menu drawn).
+- The lead's mistake, for the owner: `git add -A` took `.vitest/json/output.json` (a Vitest JSON report a builder's run had left) into `884f423`, so a file with the absolute paths of this Mac is in the public history of `main`. Round 2's health scout found it. This branch's first commit removes it and ignores `.vitest/`; rewriting history is left to the owner (`docs/improvements.md`). The lead now reads `git status --short` before every `git add`.
+- Round 2, base: `main` at `5b325dd`, check green (1324 tests), 83 shots. The local Edge Functions answered 503 `BOOT_ERROR` after the pull (the running runtime's file mounts were stale); restarted by hand, and the cause is in the round's last sub-step.
+- Eight scouts (opus): seven in a first wave, the performance scout alone after them. What they found, after the lead's own check of each claim it builds on (the code read at every cited place, the grid prototype's reference tests run with its self-check, the stop sign pictures looked at):
+  - step 21 cost nothing measurable, and sound is as decided but for one click;
+  - lobbies are where a player still stumbles: one member's oversized presence freezes every page, a link takes 18 s too long to come back after an outage, short dropouts eat snapshots (waiting since round 1);
+  - the performance items waiting since round 1 are all prototyped and bit-identical (collider grid, city build copying, the kept 80 MB, car meshes), and the grid turns out to remove over half of a lobby page's garbage too;
+  - screens: a results board shown as one line where it fits whole, a double-click acting twice, `F` repeating, no paste;
+  - the look: scatter walls shimmer at speed, stop signs don't read;
+  - the daily: a full `localStorage` makes a new user per sign-in.
+- Sorted: eight sub-steps as step 22 in `README.md`, most valuable first. Not taken, in `docs/improvements.md`: twelve new questions for the owner (the routes' U-turns, the start grid, the shared origin, looks, texts, sound among them), nine items for a later round (tests that can fail under load, tooling, dead parameters, stale notes, the replay cap from round 1), four left with the reason.
+- One finding is unsettled and goes to a builder to reproduce: whether a short cut of only a guest's websocket takes its car (two scouts saw opposite things).
+- Next: step 22's first sub-step, presence that freezes a lobby.
+
