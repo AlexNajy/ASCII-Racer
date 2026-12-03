@@ -1,7 +1,7 @@
 import type { CarInput } from './carInput.ts';
 import { TICK_SECONDS } from './clock.ts';
 import type { Rect } from './city.ts';
-import { pushOutOfRect, type Collider } from './collision.ts';
+import { collidersIn, pushOutOfRect, type Collider } from './collision.ts';
 import { atan2, cos, hypot, sin } from '../math/deterministic.ts';
 
 // Collision box, metres.
@@ -322,6 +322,8 @@ function walkMove(
   return steps;
 }
 
+const nearbyScratch: Collider[] = []; // collideCar's colliders near the move, refilled every call
+
 // Resolves the tick's move from (fromX, fromZ, fromHeading) to where stepCar put the car. A car can't drive over
 // anything solid, however low, so `top` is ignored. The car never ends inside anything: the move stops at the last
 // step that fits, and a turn is not made in a tick whose move it would cut short if the move gets further without it.
@@ -339,11 +341,8 @@ export function collideCar(
   const highX = Math.max(fromX, endX) + NEARBY_MARGIN;
   const lowZ = Math.min(fromZ, endZ) - NEARBY_MARGIN;
   const highZ = Math.max(fromZ, endZ) + NEARBY_MARGIN;
-  const nearby: Collider[] = [];
-  for (const collider of colliders) {
-    const { rect } = collider;
-    if (rect.maxX > lowX && rect.minX < highX && rect.maxZ > lowZ && rect.minZ < highZ) nearby.push(collider);
-  }
+  const nearby = nearbyScratch;
+  collidersIn(colliders, lowX, highX, lowZ, highZ, nearby);
   const steps = Math.max(1, Math.ceil(hypot(endX - fromX, endZ - fromZ) / MAX_COLLISION_STEP));
   let [forwardX, forwardZ] = forward(car.heading);
   let done = walkMove(fromX, fromZ, endX, endZ, steps, forwardX * COLLISION_REACH, forwardZ * COLLISION_REACH, nearby, true);

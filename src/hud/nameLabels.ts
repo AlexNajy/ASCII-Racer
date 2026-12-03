@@ -53,7 +53,8 @@ const occluderCache = new WeakMap<readonly Collider[], Collider[]>();
 export function nameOccluders(colliders: readonly Collider[]): Collider[] {
   let occluders = occluderCache.get(colliders);
   if (!occluders) {
-    occluders = colliders.filter(({ rect }) => Math.max(rect.maxX - rect.minX, rect.maxZ - rect.minZ) >= OCCLUDER_MIN_SIZE);
+    // Frozen, so segmentHit keeps a grid for it.
+    occluders = Object.freeze(colliders.filter(({ rect }) => Math.max(rect.maxX - rect.minX, rect.maxZ - rect.minZ) >= OCCLUDER_MIN_SIZE)) as Collider[];
     occluderCache.set(colliders, occluders);
   }
   return occluders;

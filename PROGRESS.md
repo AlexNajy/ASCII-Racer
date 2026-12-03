@@ -853,3 +853,21 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
 - Not checked: paste in Safari (`docs/improvements.md`).
 - Decision in `SPEC.md`. Next: every tick and every frame scans every collider.
 
+## 2026-12-03: step 22, every tick and every frame scans every collider
+
+- Built by a builder (opus). `collideCar`, `nearbyColliders` and `segmentHit` ask a 16 m grid (`collidersIn`, `colliderGrid` in `game/collision.ts`) instead of going through the whole list. The same colliders in the same order: hits are put back into list order, each collider is tested once in the first visited cell it lies in, a box with NaN or inside out and a box over more than a quarter of the grid fall back to the whole scan. Unlike the scout's prototype, only frozen lists get a grid (`cityColliders` and the name labels' occluders are frozen now): car contact passes its own changing per-slot lists through the same function, and a grid kept for one of those would have gone stale. `collideCar` refills one array instead of making one per car per tick.
+- No hash, reference value or version changed; no existing test file changed; the 87 shots byte-identical.
+- Measured by the builder (Node, same machine, before → after): a single-player tick 7.6 to 7.8 → 1.4 µs; 8 lobby cars 67 to 69 → 13.4 µs a tick (medium city), 142 → 26 µs (large); a 90-tick restore and replay 8.6 to 12.4 → 2.3 to 2.4 ms; the server's replay of a full daily 258 → 97 ms. `npm run perf` at 1440 × 900 ratio 2, two runs after against the scout's two before: a lobby guest allocates 410 to 596 → 141 to 197 KB a frame, the host 248 to 294 → 117 to 142; the host at 4× CPU had 2.2 % and 0.7 % of frames over 33 ms and GC pauses up to 68 ms, now 0.1 % and 0 with pauses up to 11 ms.
+- Review: `pass`, shortened because the owner said stop while it ran. Done: its own differential of the committed code against the new (six seeds of 6000 ticks of wall-hitting single-player driving and four 8-car lobbies of 3000 ticks with the full state compared every tick; 1.8 million box and 1.8 million segment queries on cell borders, collider edges, ±1 ulp around both, NaN, infinities, zeros and denormals; the whole existing suite on a copy in which every query also scans the whole list and throws on a difference): no difference anywhere. The once-per-collider rule, the reused arrays (nothing is kept across a call, nothing calls back in) and the frozen lists (nothing writes to them) read through. Skipped: `npm run perf`, `npm run backend:test` (green for the builder), the tick costs, mutation tests of the new test, the notes line by line: the performance numbers above are the builder's alone (`docs/improvements.md`).
+- Checked by the lead: `npm run check` (1405 tests), the grid's code read.
+- Next when building goes on: the city build's copying, the kept vertex array and guests' car meshes.
+
+## 2026-12-03: stopped by the owner
+
+- The owner said stop while sub-step 5 of step 22 was in review. The reviewer was told to shorten its review to what decides a commit; it passed, and the sub-step is committed. Nothing was discarded.
+- Since the last `/go`: step 21 merged (pull request #25) and deployed; improvement round 2 scouted and sorted; step 22 (`Improvements 2`) has five of eight sub-steps done on branch `improvements-2`, pushed, no pull request yet: presence that freezes a lobby; a lobby after a network drop; short dropouts (`LOBBY_NET_VERSION` 3); screens; the collider grid. Tests 1324 → 1405, shots 83 → 87.
+- Left in step 22: the city build's copying with the kept vertex array and guests' car meshes; walls that shimmer and stop signs; the daily against a full disk, a slow start and a stale server. The scout's prototypes for the first are in the session's scratchpad, which a reboot clears.
+- The Mac slept from about 02:25 to 10:45 with the lid closed on battery and cut the first builder off twice; nothing was lost.
+- For the owner: the Vitest report with this Mac's paths in the public history of `main` (removed on this branch; history untouched); step 20's blocked sub-step; the questions under "Waiting for the owner" in `docs/improvements.md`, twelve of them new in round 2.
+- The tree is clean and pushed. A new `/go` carries on with step 22's sixth sub-step.
+
