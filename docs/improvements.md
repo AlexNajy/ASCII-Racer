@@ -71,7 +71,8 @@ Known, worth doing, not yet in the roadmap. The next round's triage takes from h
 - (round 2, found in step 22) A host's settings change made while its connect or reconnect track is still in flight is not tracked (`setSettings` in `lobbySession.ts` tracks only when `tracked`), so guests keep the old settings until the next change. Older than step 22. Right: the track in flight is followed by one with the newest settings.
 - (round 2, found in step 22) The presence decoder (`lobbyRealtimeOptions`) always uses the library's protocol 2 serializer; if supabase-js changed its default protocol, every Realtime frame would throw, and only `npm run backend:test` (the real server) would notice, not `npm run check` (its fake socket sends protocol 2 frames). Worth a look at every supabase-js update.
 - (round 2, found in step 22) A guest whose Realtime websocket is cut while its link to the host holds keeps its car and drives on, but the host's panel counts it out (`1/8 players`) until its presence is back. Cosmetic: the count should include members whose link is open.
-- (round 2, found in step 22) The round 1 dropout schedule (150 ms down every 3 s) still has 45 to 54 resync requests a minute refused; that is step 22's third sub-step.
+- (round 2, found in step 22) A guest whose link gets slower while it also has a hole every 2 s or less never raises its input lead: each fill marks the lead's window disturbed and `filled()` (`lobbyNet.ts`) resets `lateWindows`, so the two late windows in a row that raise the lead never come (settled at 20 ms one way, then 200 ms with 150 ms lost every 2 s: lead stuck at 6, 805 of 1788 own inputs replaced by the host in 30 s; with a hole every 3 s it reaches 31 and 190 are replaced). Not a regression: before step 22 that guest was held for up to 30 s. Right: a fill alone doesn't reset `lateWindows`, or doesn't disturb the window.
+- (round 2, found in step 22) Two edges of the fill that cost a guest up to about 1 s (`FILL_REQUEST_GAP`), neither leaves it stuck: a snapshot answering a fill request and held for the guest's route budget is not remembered by `fill()` (it asks again and may spend a second snapshot); a second hole of over 30 frames asked while the first is still being played out gets a snapshot that is dropped, and is asked again a second later.
 
 ## Left, with the reason
 
@@ -91,6 +92,8 @@ Known, worth doing, not yet in the roadmap. The next round's triage takes from h
 - (round 2) Everything of the sound that could be measured is as decided, except the click under "later round".
 - (round 2, step 22) The presence filter bounds one meta, not how many presence keys or metas a frame holds: 100 000 honest-shaped keys cost 155 ms of filtering on top of the 287 ms the library's parse takes anyway. The server, not the page, is where a lobby of 100 000 presences has to be refused.
 - (round 2, step 22) A mesh's offers are counted once across all its links up to `MAX_ATTEMPT` (1 000 000), and at the maximum every later link fails. A host would have to make offers at 10 a second for 28 hours; retries are paced by the backoff. Not worth a rollover.
+- (round 2, step 22) The test "a snapshot while the lead is being taken" (`lobbyNet.test.ts`) passes under three mutations of the code that takes the lead again after a snapshot, in its committed form as in its new ones: what it protects is not shown. Nobody has found the mutation it catches.
+- (round 2, step 22) While frames are being sent again the guest's own car keeps answering its keys up to `MAX_PREDICTION_TICKS` ahead of the stale state and is then corrected, where it froze before. Another glitch for the same dropout, not a worse one.
 
 ## Never checked
 

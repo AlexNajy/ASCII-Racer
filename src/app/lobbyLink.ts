@@ -180,6 +180,11 @@ export class LobbyLink {
     return this.net instanceof LobbyGuest ? this.net.status() : null;
   }
 
+  // A guest behind and waiting for its host's answer (LobbyGuest.held); the host never is.
+  guestHeld(): boolean {
+    return this.net instanceof LobbyGuest && this.net.held();
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;

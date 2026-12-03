@@ -1260,6 +1260,7 @@ function lobbyNetState() {
     ownSlot: lobbyLink.ownSlot(),
     slots: [...net.slots],
     status: lobbyLink.guestStatus(),
+    held: lobbyLink.guestHeld(),
     hostLink: lobbyLink.hostLink(),
     buffered: net instanceof LobbyGuest ? net.buffered() : 0,
     stats: structuredClone(net.stats),
@@ -1737,7 +1738,7 @@ function guestNetText(): string | null {
   const link = lobbyLink.hostLink();
   if (link === 'failed') return 'no link to host - esc';
   if (link !== 'open') return 'connecting to host...';
-  return watchText(lobbyLink.guestStatus() === 'running', lobbyLink.ownSlot(), lobbyLink.slots());
+  return watchText(lobbyLink.guestStatus() === 'running', lobbyLink.guestHeld(), lobbyLink.ownSlot(), lobbyLink.slots());
 }
 let lobbyLayout: string | null = null; // which lobby elements were drawn: a change of them redraws the text layer
 // The members' names and colours, remembered for the results board whenever the member list changes.

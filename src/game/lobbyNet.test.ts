@@ -5,18 +5,24 @@ import { NO_INPUT } from './carInput.ts';
 import { createDriver, driverInput, type DriverState } from './driver.ts';
 import { inputCode, isInputCode } from './inputLog.ts';
 import {
+  decodeFillRequest,
   decodeFramesPacket,
   decodeHello,
   decodeInputPacket,
   decodeResyncRequest,
   decodeSnapshot,
+  encodeFillRequest,
   encodeFrame,
   encodeFramesPacket,
   encodeHello,
   encodeInputPacket,
   encodeResyncRequest,
   encodeSnapshot,
+  FILL_BYTES_LIMIT,
+  FILL_WINDOW,
+  HELD_TICKS,
   FRAME_REDUNDANCY,
+  FRAME_HISTORY,
   frameBytes,
   frameFits,
   HASH_EVERY,
@@ -51,6 +57,7 @@ import type { LobbyRaceEvents } from './lobbyRace.ts';
 import { addCar, createLobbyWorld, emptyLobbyState, hashLobbyState, lobbyInputs, startLobbyRace, type LobbyState, type LobbyWorld } from './lobbyWorld.ts';
 import { LOBBY_RACE_GRACE, NO_TICK, racerTicks, type LobbyRace } from './lobbyRace.ts';
 import { COUNTDOWN_TICKS, type RacePhase } from './race.ts';
+import { TICKS_PER_SECOND } from './clock.ts';
 import { LobbyLink, type LinkMesh } from '../app/lobbyLink.ts';
 import type { CityData } from './world.ts';
 
@@ -91,6 +98,8 @@ const SLOW_LATE_SHARE = 0.01; // of a slow guest's inputs substituted by the hos
 const CI_FRAME_MS = 350; // 2.8 frames a second, as CI's pages drew (175 to 525 ms apart)
 const CI_LATE_SHARE = 0.12;
 const REORDER_MS = 40;
+// A link down this long, under the grace, leaves a gap older than the host's frames: a snapshot, not a fill.
+const PAST_HISTORY_MS = Math.ceil(((FRAME_HISTORY + 20) / TICKS_PER_SECOND) * 1000);
 
 interface Event {
   at: number;
@@ -228,8 +237,9 @@ class Sim {
   private queue = new Queue();
   readonly random: () => number;
   readonly clients = new Map<string, Client>();
-  readonly links = new Map<string, { config: LinkConfig; up: boolean; lastControl: number }>();
-  readonly traffic = { frames: { packets: 0, bytes: 0, largest: 0 }, inputs: { packets: 0, bytes: 0, largest: 0 }, control: { packets: 0, bytes: 0, largest: 0 } };
+  // darkFrom to darkUntil: a dropout, every inputs packet on the way lost, control messages retransmitted after it.
+  readonly links = new Map<string, { config: LinkConfig; up: boolean; lastControl: number; darkFrom: number; darkUntil: number }>();
+  readonly traffic = { frames: { packets: 0, bytes: 0, largest: 0 }, inputs: { packets: 0, bytes: 0, largest: 0 }, control: { packets: 0, bytes: 0, largest: 0 }, hostControl: { packets: 0, bytes: 0, largest: 0 } };
   host!: Client;
   inputChange = { min: 100, max: 1000 }; // ms a random key combination is held
   readonly settings: LobbySettings;
@@ -417,8 +427,8 @@ class Sim {
   addGuest(index: number, link: LinkConfig = PERFECT, rate = 1, back: LinkConfig = link) {
     const client = this.client(index, rate);
     this.clients.set(client.peer, client);
-    this.links.set(`${this.host.peer}>${client.peer}`, { config: link, up: true, lastControl: 0 });
-    this.links.set(`${client.peer}>${this.host.peer}`, { config: back, up: true, lastControl: 0 });
+    this.links.set(`${this.host.peer}>${client.peer}`, { config: link, up: true, lastControl: 0, darkFrom: 0, darkUntil: 0 });
+    this.links.set(`${client.peer}>${this.host.peer}`, { config: back, up: true, lastControl: 0, darkFrom: 0, darkUntil: 0 });
     client.linkedAt = this.time;
     client.net = new LobbyGuest({
       world: client.world,
@@ -449,6 +459,11 @@ class Sim {
     this.at(this.time + ms, () => {
       for (const key of [`${this.host.peer}>${client.peer}`, `${client.peer}>${this.host.peer}`]) this.links.get(key)!.up = true;
     });
+  }
+
+  // Everything between host and guest lost for `ms` while the link stays open (the round 1 probe's loss of 1 both ways).
+  blackout(client: Client, ms: number) {
+    for (const key of [`${this.host.peer}>${client.peer}`, `${client.peer}>${this.host.peer}`]) Object.assign(this.links.get(key)!, { darkFrom: this.time, darkUntil: this.time + ms });
   }
 
   stall(client: Client, ms: number) {
@@ -483,6 +498,11 @@ class Sim {
     traffic.packets++;
     traffic.bytes += bytes.length;
     traffic.largest = Math.max(traffic.largest, bytes.length);
+    if (channel === 'control' && from === this.host) {
+      this.traffic.hostControl.packets++;
+      this.traffic.hostControl.bytes += bytes.length;
+      this.traffic.hostControl.largest = Math.max(this.traffic.hostControl.largest, bytes.length);
+    }
     const copy = bytes.slice();
     if (this.recordFrames && from === this.host && channel === 'inputs') {
       const decoded = decodeFramesPacket(copy);
@@ -498,12 +518,12 @@ class Sim {
     if (channel === 'control') {
       let delay = config.delay + this.random() * config.jitter;
       while (this.random() < config.loss) delay += RTO_MS;
-      const at = Math.max(this.time + delay, link.lastControl);
+      const at = Math.max(this.time + delay, link.lastControl, this.time < link.darkUntil ? link.darkUntil + config.delay : 0);
       link.lastControl = at;
       this.at(at, () => this.deliver(from.peer, to, channel, copy));
       return true;
     }
-    if (this.random() < config.loss) return true;
+    if (this.random() < config.loss || this.time < link.darkUntil) return true;
     const copies = this.random() < config.duplicate ? 2 : 1;
     for (let i = 0; i < copies; i++) {
       const delay = config.delay + this.random() * config.jitter + (this.random() < config.reorder ? this.random() * REORDER_MS : 0);
@@ -516,6 +536,7 @@ class Sim {
     const client = this.clients.get(to);
     const link = this.links.get(`${from}>${to}`);
     if (!client || !client.alive || !link?.up) return;
+    if (channel === 'inputs' && this.time >= link.darkFrom && this.time < link.darkUntil) return;
     if (this.time < client.stalledUntil) return this.at(client.stalledUntil, () => this.deliver(from, to, channel, bytes));
     if (client.link) client.listeners[channel].forEach((listener) => listener(from, bytes));
     else client.net.receive(from, channel, bytes);
@@ -531,8 +552,8 @@ class Sim {
   addLinkedGuest(index: number, link: LinkConfig) {
     const client = this.client(index, 1);
     this.clients.set(client.peer, client);
-    this.links.set(`${this.host.peer}>${client.peer}`, { config: link, up: true, lastControl: 0 });
-    this.links.set(`${client.peer}>${this.host.peer}`, { config: link, up: true, lastControl: 0 });
+    this.links.set(`${this.host.peer}>${client.peer}`, { config: link, up: true, lastControl: 0, darkFrom: 0, darkUntil: 0 });
+    this.links.set(`${client.peer}>${this.host.peer}`, { config: link, up: true, lastControl: 0, darkFrom: 0, darkUntil: 0 });
     client.linkedAt = this.time;
     this.recordImpacts = true;
     const mesh: LinkMesh = {
@@ -669,6 +690,13 @@ describe('lobby net: messages', () => {
     expect(inputs.ok && { first: inputs.value.first, codes: [...inputs.value.codes] }).toEqual({ first: 497, codes: [1, 2, 4, 5] });
     const resync = decodeResyncRequest(encodeResyncRequest('hash'));
     expect(resync.ok && resync.value).toBe('hash');
+    const fill = decodeFillRequest(encodeFillRequest(123_456, 255));
+    expect(fill.ok && fill.value).toEqual({ first: 123_456, count: 255 });
+    expect(encodeFillRequest(1, 1).length).toBe(7);
+    // No count, a tick that can't be, a negative one.
+    expect(decodeFillRequest(encodeFillRequest(5, 0)).ok).toBe(false);
+    expect(decodeFillRequest(encodeFillRequest(0xffffff00, 1)).ok).toBe(false);
+    expect(decodeFillRequest(encodeFillRequest(-1, 1)).ok).toBe(false);
     expect(encodeHello().length).toBe(2);
     expect(decodeHello(encodeHello()).ok).toBe(true);
     const world = lobbyWorld();
@@ -712,6 +740,7 @@ describe('lobby net: messages', () => {
       [encodeResyncRequest('gap'), decodeResyncRequest],
       [encodeSnapshot({ digest: 0, slots: Array.from({ length: MAX_PLAYERS }, () => null), racePeers: Array.from({ length: MAX_PLAYERS }, () => null), state: world.state }), decodeSnapshot],
       [encodeHello(), decodeHello],
+      [encodeFillRequest(5, 3), decodeFillRequest],
     ] as const;
     for (const [bytes, decode] of messages) {
       expect(decode(bytes).ok).toBe(true);
@@ -733,6 +762,7 @@ describe('lobby net: messages', () => {
         return encodeSnapshot({ digest: 7, slots: [null, peer(1), null, null, null, null, null, null], racePeers: Array.from({ length: MAX_PLAYERS }, () => null), state: world.state });
       })(),
       encodeHello(),
+      encodeFillRequest(1000, 20),
       (() => {
         const world = lobbyWorld();
         addCar(world, 1);
@@ -741,7 +771,7 @@ describe('lobby net: messages', () => {
         return encodeSnapshot({ digest: 7, slots: [null, peer(1), null, peer(3), null, null, null, null], racePeers: [null, peer(1), null, peer(3), null, null, null, null], state: world.state });
       })(),
     ];
-    const decoders = [decodeFramesPacket, decodeInputPacket, decodeResyncRequest, decodeSnapshot, decodeHello];
+    const decoders = [decodeFramesPacket, decodeInputPacket, decodeResyncRequest, decodeSnapshot, decodeHello, decodeFillRequest];
     let accepted = 0;
     for (let i = 0; i < 40_000; i++) {
       let bytes: Uint8Array;
@@ -800,6 +830,15 @@ function perfectLobby(guests: number, link: LinkConfig, seconds: number, seed = 
   return { sim, clients };
 }
 
+// A frame that doesn't fit (codes for every slot) at the first tick the guest has no frame for yet, so the host's real
+// one is a duplicate: once it reaches it, the guest asks for a resync.
+function misfit(sim: Sim, client: Client): boolean {
+  const net = guestNet(client);
+  const tick = net.tick()! + net.buffered();
+  net.receive(sim.host.peer, 'inputs', encodeFramesPacket(tick, [encodeFrame({ tick, events: [], mask: (1 << MAX_PLAYERS) - 1, codes: lobbyInputs(), hash: null, race: null })], null));
+  return true;
+}
+
 describe('lobby net: a host and its guests', { timeout: 120_000 }, () => {
   // The join as real browsers had it at 60 frames a second: a page that hitches now and then (here 70 ms every half
   // second) disturbs almost every window. Before the fix the lead taken at the join was too low (4 here, 2 in the
@@ -823,8 +862,9 @@ describe('lobby net: a host and its guests', { timeout: 120_000 }, () => {
 
   // A resync's snapshot landing while the lead is still being taken (within ACQUIRE_TICKS of the first fresh margin)
   // once left no margin to take it from: the lead went to MIN_LEAD and stayed there. Found by searching link drops
-  // right after the join; two that hit it, a 60 frames a second page and a 3 frames a second one.
-  for (const [frame, after, down] of [[TICK_MS, 50, 150], [CI_FRAME_MS, 0, 600]] as const) {
+  // right after the join; two that hit it, a 60 frames a second page and a 3 frames a second one. Their gaps are filled
+  // now; the resync is asked at the moment the gap's was (`asked`, ms after the link is back) by a frame that doesn't fit.
+  for (const [frame, after, down, asked] of [[TICK_MS, 50, 150, 150], [CI_FRAME_MS, 0, 600, 170]] as const) {
     it(`a snapshot while the lead is being taken starts taking it again (${Math.round(1000 / frame)} frames a second)`, () => {
       const sim = new Sim(13);
       sim.addHost();
@@ -838,8 +878,35 @@ describe('lobby net: a host and its guests', { timeout: 120_000 }, () => {
       while (guestNet(guest).stats.snapshotsApplied === 0) sim.run(5);
       sim.run(after);
       sim.linkDown(guest, down);
-      const landed = landing(sim, guest, () => guestNet(guest).stats.snapshotsApplied === 2);
+      const back = sim.time + down;
+      let forged = false;
+      const landed = landing(sim, guest, () => {
+        if (!forged && sim.time >= back + asked - PLAYOUT_FRAMES * TICK_MS) forged = misfit(sim, guest);
+        return guestNet(guest).stats.snapshotsApplied === 2;
+      });
+      expect(guestNet(guest).stats.resyncReasons.frame).toBe(1);
       console.log(`${Math.round(1000 / frame)} frames a second: lowest lead ${landed.lowestLead}, ${landed.substituted} substituted after the second snapshot, the last ${landed.last} ticks after it`);
+      expect(landed.lowestLead).toBeGreaterThan(MIN_LEAD);
+    });
+
+    // The real drop: filled at 60 frames a second, a snapshot over FILL_SNAPSHOT_FRAMES at 3.
+    it(`the same link drop while the lead is being taken, through a fill request (${Math.round(1000 / frame)} frames a second)`, () => {
+      const sim = new Sim(13);
+      sim.addHost();
+      sim.run(1_000);
+      const guest = sim.addGuest(1, { ...PERFECT, delay: 20, jitter: 4 });
+      if (frame !== TICK_MS) {
+        guest.busy = true;
+        guest.frameMs = frame;
+        guest.frameJitter = frame / 4;
+      }
+      while (guestNet(guest).stats.snapshotsApplied === 0) sim.run(5);
+      sim.run(after);
+      sim.linkDown(guest, down);
+      const back = sim.time + down;
+      const landed = landing(sim, guest, () => sim.time > back && guestNet(guest).stats.fillRequests > 0 && guestNet(guest).buffered() > 0);
+      console.log(`${Math.round(1000 / frame)} frames a second, real drop: ${guestNet(guest).stats.snapshotsApplied - 1} snapshots, lowest lead ${landed.lowestLead}, highest ${landed.highestLead}, ${landed.substituted} substituted after the fill request, the last ${landed.last} ticks after it`);
+      expect(guestNet(guest).stats.resyncRequests).toBe(0);
       expect(landed.lowestLead).toBeGreaterThan(MIN_LEAD);
     });
   }
@@ -898,7 +965,7 @@ describe('lobby net: a host and its guests', { timeout: 120_000 }, () => {
   // A guest's own inputs from the moment its car appears (or a resync's snapshot is taken): steering that flips every
   // tick, so any input the host substituted shows. Gives the ticks from then to the last substituted one within
   // LANDING_WATCH_MS, and how many there were.
-  function landing(sim: Sim, guest: Client, from: () => boolean): { last: number; substituted: number; lowestLead: number } {
+  function landing(sim: Sim, guest: Client, from: () => boolean): { last: number; substituted: number; lowestLead: number; highestLead: number } {
     guest.script = (ms) => code({ throttle: 1, steer: Math.floor(ms / TICK_MS) % 2 ? 1 : -1 });
     while (!from()) sim.run(10);
     const start = sim.time;
@@ -906,15 +973,17 @@ describe('lobby net: a host and its guests', { timeout: 120_000 }, () => {
     let seen = base;
     let last = 0;
     let lowestLead = guestNet(guest).stats.lead;
+    let highestLead = lowestLead;
     while (sim.time - start < LANDING_WATCH_MS) {
       sim.run(10);
       lowestLead = Math.min(lowestLead, guestNet(guest).stats.lead);
+      highestLead = Math.max(highestLead, guestNet(guest).stats.lead);
       const now = guestNet(guest).stats.ownSubstituted;
       if (now > seen) last = Math.round((sim.time - start) / TICK_MS);
       seen = now;
     }
     expect(sim.mismatches()).toEqual([]);
-    return { last, substituted: seen - base, lowestLead };
+    return { last, substituted: seen - base, lowestLead, highestLead };
   }
 
   // Before the fix the lead was taken from the first margin, about inputs aimed from the newest frame seen before the
@@ -930,7 +999,7 @@ describe('lobby net: a host and its guests', { timeout: 120_000 }, () => {
   for (const [name, link, busy, kind] of JOINS) {
     const within = LANDS_WITHIN[kind];
     const most = MOST_SUBSTITUTED[kind];
-    it(`a guest that has just joined lands its inputs within ${within} ticks of its car appearing (${name}), and again after a resync`, () => {
+    it(`a guest that has just joined lands its inputs within ${within} ticks of its car appearing (${name}), and again after a resync and a filled gap`, () => {
       const sim = new Sim(11);
       sim.addHost();
       sim.run(2_000);
@@ -949,9 +1018,57 @@ describe('lobby net: a host and its guests', { timeout: 120_000 }, () => {
       sim.linkDown(guest, 1_000);
       const resynced = landing(sim, guest, () => guestNet(guest).stats.snapshotsApplied > snapshots);
       console.log(`${name}: resynced, last substituted ${resynced.last} ticks after the snapshot, ${resynced.substituted} in all`);
-      expect(guestNet(guest).stats.resyncRequests).toBeGreaterThan(0);
+      // Its fill request is answered with a snapshot (a gap over FILL_SNAPSHOT_FRAMES, one allowed).
+      expect(hostStats(sim).resyncsServed).toBeGreaterThan(0);
       expect(resynced.last).toBeLessThanOrEqual(within);
       expect(resynced.substituted).toBeLessThanOrEqual(most);
+      // A shorter drop is filled: its inputs land as well once the guest has caught up.
+      sim.run(2_000);
+      const fills = guestNet(guest).stats.fillRequests;
+      const usual = sim.host.last - guest.last;
+      sim.linkDown(guest, 300);
+      const back = sim.time + 300;
+      const filled = landing(sim, guest, () => sim.time > back && guestNet(guest).stats.fillRequests > fills && sim.host.last - guest.last <= usual + NEAR_BASE);
+      console.log(`${name}: filled, last substituted ${filled.last} ticks after catching up, ${filled.substituted} in all, lead ${guestNet(guest).stats.lead}`);
+      expect(guestNet(guest).stats.snapshotsApplied).toBe(snapshots + 1);
+      expect(filled.last).toBeLessThanOrEqual(within);
+      expect(filled.substituted).toBeLessThanOrEqual(most);
+    });
+  }
+
+  // Inputs aimed at the confirmed tick while it waited for a fill and caught up reached the host late, and the margins
+  // about them took the lead to 40 after 1 s down at 20 ms one way, 120 after 3 s; the snapshots spent here, so even the
+  // long gaps are filled.
+  for (const [delay, kind] of [[20, 'near'], [80, 'near'], [250, 'far']] as const) {
+    it(`after a filled gap (${delay} ms one way) the lead stays and the inputs land`, () => {
+      const rows: string[] = [];
+      for (const down of [500, 1_000, 3_000]) {
+        const sim = new Sim(31);
+        sim.addHost();
+        const guest = sim.addGuest(1, { ...PERFECT, delay, jitter: delay / 10 });
+        sim.run(5_000);
+        for (let i = 0; i < RESYNC_LIMIT; i++) {
+          (sim.host.net as LobbyHost).receive(guest.peer, 'control', encodeResyncRequest('gap'));
+          sim.run(300);
+        }
+        const net = guestNet(guest);
+        const lead = net.stats.lead;
+        const usual = sim.host.last - guest.last;
+        sim.linkDown(guest, down);
+        const back = sim.time + down;
+        let highest = lead;
+        const landed = landing(sim, guest, () => {
+          highest = Math.max(highest, net.stats.lead);
+          return sim.time > back && net.stats.fillRequests > 0 && sim.host.last - guest.last <= usual + NEAR_BASE;
+        });
+        highest = Math.max(highest, net.stats.lead);
+        rows.push(`${down / 1000} s: lead ${lead}, at most ${highest}; last substituted ${landed.last} ticks after catching up, ${landed.substituted} in all`);
+        expect(net.stats.snapshotsApplied).toBe(1);
+        expect(highest - lead).toBeLessThanOrEqual(LEAD_FEW);
+        expect(landed.last).toBeLessThanOrEqual(LANDS_WITHIN[kind]);
+        expect(landed.substituted).toBeLessThanOrEqual(MOST_SUBSTITUTED[kind]);
+      }
+      console.log(`${delay} ms one way, filled: ${rows.join('; ')}`);
     });
   }
 
@@ -1057,7 +1174,7 @@ describe('lobby net: a host and its guests', { timeout: 120_000 }, () => {
     expect(sim.mismatches()).toEqual([]);
   });
 
-  it('after a blackout longer than the frames repeat, a guest is running again well before 2 s', () => {
+  it('after a blackout longer than the frames repeat, a guest is running again well before 2 s, its gap filled', () => {
     const sim = new Sim(11);
     sim.addHost();
     const guest = sim.addGuest(1, { ...PERFECT, delay: 20, jitter: 3 });
@@ -1071,7 +1188,9 @@ describe('lobby net: a host and its guests', { timeout: 120_000 }, () => {
     }
     expect(back).toBeGreaterThanOrEqual(0);
     expect(back).toBeLessThan(800);
-    expect(guestNet(guest).stats.resyncReasons.gap).toBe(1);
+    expect(guestNet(guest).stats.fillRequests).toBe(1);
+    expect(guestNet(guest).stats.resyncRequests).toBe(0);
+    expect(guestNet(guest).stats.snapshotsApplied).toBe(1);
     sim.run(2_000);
     expect(sim.mismatches()).toEqual([]);
   });
@@ -1330,6 +1449,44 @@ describe('lobby net: untrusted input', { timeout: 60_000 }, () => {
     for (const guest of guests.slice(0, -1)) expect(guestNet(guest).stats.resyncRequests).toBe(0);
   });
 
+  it('fill requests for ticks not built, far past or in every packet, from a guest or a stranger: bounded, harmless', () => {
+    const { sim, clients } = perfectLobby(2, { ...PERFECT, delay: 10 }, 6);
+    const host = sim.host.net as LobbyHost;
+    const [a, b] = clients as [Client, Client];
+    const tick = host.world.state.tick;
+    const before = { ...host.stats, bytes: sim.traffic.hostControl.bytes };
+    host.receive(a.peer, 'control', encodeFillRequest(tick, 10));
+    host.receive(a.peer, 'control', encodeFillRequest(tick + 1_000, 10));
+    host.receive(peer(42), 'control', encodeFillRequest(tick - 20, 10));
+    expect(host.stats.fillsRefused - before.fillsRefused).toBe(3);
+    expect(sim.traffic.hostControl.bytes).toBe(before.bytes);
+    // Older than the frames it keeps: a resync request, within its limits.
+    for (let i = 0; i < 100; i++) host.receive(a.peer, 'control', encodeFillRequest(0, 255));
+    expect(host.stats.resyncsServed - before.resyncsServed).toBe(1);
+    expect(host.stats.fillsServed).toBe(before.fillsServed);
+    // The most it may ask for, every 5 ms for 10 s.
+    const start = { bytes: sim.traffic.hostControl.bytes, served: host.stats.fillsServed, refused: host.stats.fillsRefused };
+    let windowBytes = sim.traffic.hostControl.bytes;
+    let worstSecond = 0;
+    for (let ms = 0; ms < 10_000; ms += 5) {
+      host.receive(a.peer, 'control', encodeFillRequest(host.world.state.tick - FRAME_HISTORY + 1, 255));
+      sim.run(5);
+      if ((ms + 5) % 1_000 === 0) {
+        worstSecond = Math.max(worstSecond, sim.traffic.hostControl.bytes - windowBytes);
+        windowBytes = sim.traffic.hostControl.bytes;
+      }
+    }
+    const sent = sim.traffic.hostControl.bytes - start.bytes;
+    const windows = Math.ceil((10 * TICKS_PER_SECOND) / FILL_WINDOW) + 1;
+    console.log(`fill flood: ${host.stats.fillsServed - start.served} served, ${host.stats.fillsRefused - start.refused} refused, ${(sent / 10).toFixed(0)} B/s, worst second ${worstSecond} B`);
+    expect(sent).toBeLessThanOrEqual(windows * (FILL_BYTES_LIMIT + 3 * FRAMES_HEADER_BYTES));
+    expect(worstSecond).toBeLessThanOrEqual(2 * (FILL_BYTES_LIMIT + 3 * FRAMES_HEADER_BYTES));
+    expect(host.stats.caught).toBe(0);
+    expect(sim.mismatches()).toEqual([]);
+    for (const client of [a, b]) expect(guestNet(client).status()).toBe('running');
+    expect(guestNet(b).stats.fillRequests + guestNet(b).stats.resyncRequests).toBe(0);
+  });
+
   it('a snapshot of a state that could never be is refused', () => {
     const world = lobbyWorld();
     addCar(world, 0);
@@ -1430,6 +1587,240 @@ describe('lobby net: measured', { timeout: 300_000 }, () => {
     );
     expect(frames.largest).toBeLessThan(200);
     expect(clients.length).toBe(7);
+  });
+});
+
+// Short dropouts (round 1's probe: everything between host and guest lost for `ms` every `every` ms, the link open):
+// the host's keys follow its own tick and the guest holds its keys, so what the host builds doesn't depend on the
+// network and a run without dropouts gives the same states. Lag: the host's tick minus the guest's confirmed one,
+// sampled every SAMPLE_MS; `base` its most in the 2 s before the first dropout.
+const SAMPLE_MS = 10;
+const NEAR_BASE = 2; // ticks over the base lag counted as recovered
+interface DropoutRun {
+  sim: Sim;
+  guest: Client;
+  base: number;
+  worst: number[]; // most lag over base after each dropout
+  recovered: number[]; // ms from each dropout's end to the lag within NEAR_BASE of base, -1 never
+  settled: number[]; // and back at base
+  behindMs: number; // ms more than a second behind its usual lag
+  heldMs: number; // ms the guest said it was held
+  longestHeldMs: number;
+  leadBefore: number; // the guest's input lead before the first dropout
+  maxLead: number;
+  highLeadMs: number; // ms its lead was more than LEAD_FEW over leadBefore
+}
+const LEAD_FEW = 4; // ticks of lead over the usual counted as a few
+// With `spend`, the guest's snapshots for the resync window are used up first (as a guest asking for one in every
+// packet would), so every gap is filled.
+function dropoutRun(delay: number, ms: number, every: number, seconds: number, link: Partial<LinkConfig> = {}, seed = 31, spend = false): DropoutRun {
+  const sim = new Sim(seed);
+  const host = sim.addHost();
+  host.script = () => code({ throttle: 1, steer: (host.world.state.tick >> 5) % 3 - 1 });
+  const guest = sim.addGuest(1, { ...PERFECT, delay, jitter: delay / 10, ...link });
+  guest.held = code({ throttle: 1, steer: 1 });
+  sim.run(1_000);
+  let base = 0;
+  for (let t = 0; t < 2_000; t += SAMPLE_MS) {
+    sim.run(SAMPLE_MS);
+    base = Math.max(base, sim.host.last - guest.last);
+  }
+  if (spend) {
+    for (let i = 0; i < RESYNC_LIMIT; i++) {
+      (sim.host.net as LobbyHost).receive(guest.peer, 'control', encodeResyncRequest('gap'));
+      sim.run(300);
+    }
+  }
+  const leadBefore = guestNet(guest).stats.lead;
+  const run: DropoutRun = { sim, guest, base, worst: [], recovered: [], settled: [], behindMs: 0, heldMs: 0, longestHeldMs: 0, leadBefore, maxLead: leadBefore, highLeadMs: 0 };
+  let held = 0;
+  for (let start = 0; start < seconds * 1000; start += every) {
+    if (ms > 0) sim.blackout(guest, ms);
+    let worst = 0;
+    let recovered = -1;
+    let settled = -1;
+    for (let t = 0; t < every; t += SAMPLE_MS) {
+      sim.run(SAMPLE_MS);
+      const lag = sim.host.last - guest.last;
+      worst = Math.max(worst, lag - base);
+      if (recovered < 0 && t >= ms && lag <= base + NEAR_BASE) recovered = t + SAMPLE_MS - ms;
+      if (settled < 0 && t >= ms && lag <= base) settled = t + SAMPLE_MS - ms;
+      if (lag - base > TICKS_PER_SECOND) run.behindMs += SAMPLE_MS;
+      held = guestNet(guest).held() ? held + SAMPLE_MS : 0;
+      if (held > 0) run.heldMs += SAMPLE_MS;
+      run.longestHeldMs = Math.max(run.longestHeldMs, held);
+      const { lead } = guestNet(guest).stats;
+      run.maxLead = Math.max(run.maxLead, lead);
+      if (lead > leadBefore + LEAD_FEW) run.highLeadMs += SAMPLE_MS;
+    }
+    run.worst.push(worst);
+    run.recovered.push(recovered);
+    run.settled.push(settled);
+  }
+  return run;
+}
+
+describe('lobby net: short dropouts', { timeout: 300_000 }, () => {
+  // Before the fill a gap longer than the frames repeat cost a snapshot, 10 a minute: 150 ms every 3 s held the guest
+  // up to about 30 s, more than a second behind for 55.7 of 120 s (round 1, 30 ms one way).
+  for (const delay of [0, 20, 80, 250]) {
+    it(`150 ms lost every 3 s for 120 s (${delay} ms one way): every gap filled from the host's frames, no snapshot, never held`, () => {
+      const run = dropoutRun(delay, 150, 3_000, 120);
+      const { sim, guest } = run;
+      const net = guestNet(guest);
+      const host = hostStats(sim);
+      const recovered = run.recovered.filter((ms) => ms >= 0);
+      const settled = run.settled.filter((ms) => ms >= 0);
+      console.log(
+        `${delay} ms: base lag ${run.base}, worst over it (mean, max) ${stats(run.worst)}, within ${NEAR_BASE} of base after ${recovered.length ? stats(recovered) : '-'} ms, ` +
+          `${run.recovered.length - recovered.length} of ${run.recovered.length} never, at base after ${settled.length ? stats(settled) : '-'} ms; >1 s behind ${run.behindMs} ms, held ${run.heldMs} ms (longest ${run.longestHeldMs}); ` +
+          `requests ${net.stats.resyncRequests} ${JSON.stringify(net.stats.resyncReasons)}, served ${host.resyncsServed}, refused ${host.resyncsRefused}, snapshots ${net.stats.snapshotsApplied}; ` +
+          `fills ${net.stats.fillRequests} asked, ${host.fillsServed} served; lead ${run.leadBefore}, at most ${run.maxLead}`,
+      );
+      expect(host.resyncsRefused).toBe(0);
+      expect(net.stats.resyncRequests).toBe(0);
+      expect(net.stats.snapshotsApplied).toBe(1);
+      expect(run.heldMs).toBe(0);
+      expect(run.behindMs).toBe(0);
+      expect(run.maxLead - run.leadBefore).toBeLessThanOrEqual(LEAD_FEW);
+      expect(sim.mismatches()).toEqual([]);
+      // The filled frames are the ones it would have had: every state as in a run without dropouts.
+      const clean = dropoutRun(delay, 0, 3_000, 120);
+      let compared = 0;
+      for (const [tick, hash] of guest.hashes) {
+        if (!clean.sim.host.hashes.has(tick)) continue;
+        expect(hash).toBe(clean.sim.host.hashes.get(tick));
+        compared++;
+      }
+      expect(compared).toBeGreaterThan(120 * TICKS_PER_SECOND);
+      // One request per hole, each answered: at 250 ms one way a dropout makes two (the packets on their way and those
+      // sent during it), asked within one round trip.
+      expect(net.stats.fillRequests).toBeGreaterThanOrEqual(40);
+      expect(net.stats.fillRequests).toBeLessThanOrEqual(80);
+      expect(host.fillsServed).toBe(net.stats.fillRequests);
+      // The dropout itself, one round trip for the fill and a few ticks.
+      expect(Math.max(...run.worst)).toBeLessThanOrEqual(Math.ceil((150 + 2 * delay) / TICK_MS) + 6);
+      // The frames after it (one way), the fill's round trip, the catch-up.
+      expect(run.recovered.every((ms) => ms >= 0 && ms < 3 * delay + 300)).toBe(true);
+      expect(run.settled.every((ms) => ms >= 0)).toBe(true);
+    });
+  }
+
+  // One dropout, link back to the confirmed state within NEAR_BASE of its usual lag. Before the fill a snapshot did it
+  // in 70 to 85 ms at 20 ms one way, 250 to 285 at 80, about 800 at 250 (round 2's review).
+  it('one dropout: a short gap filled, a long one a snapshot while the guest may have one, else filled; the lead kept', () => {
+    const rows = ['one-way ms | down ms | snapshots allowed | worst over base | back within 2 ms | snapshots | fills asked/served | lead before, max, ms over by more than a few'];
+    for (const delay of [20, 80, 250]) {
+      for (const ms of [300, 500, 1_000, 2_000, 3_000, 4_000, 6_000]) {
+        for (const spend of [false, true]) {
+          const run = dropoutRun(delay, ms, 10_000, 10, {}, 31, spend);
+          const net = guestNet(run.guest);
+          const host = hostStats(run.sim);
+          rows.push([delay, ms, spend ? 'no' : 'yes', run.worst[0], run.recovered[0], net.stats.snapshotsApplied - 1, `${net.stats.fillRequests}/${host.fillsServed}`, `${run.leadBefore}, ${run.maxLead}, ${run.highLeadMs}`].join(' | '));
+          expect(run.sim.mismatches()).toEqual([]);
+          const past = ms + 2 * delay > (FRAME_HISTORY / TICKS_PER_SECOND) * 1000;
+          // Past the history a snapshot is the only way: with none allowed the guest waits for the window, held.
+          if (past && spend) continue;
+          expect(net.stats.resyncRequests).toBe(0);
+          expect(net.status()).toBe('running');
+          expect(run.recovered[0]).toBeGreaterThanOrEqual(0);
+          expect(run.heldMs).toBe(0);
+          expect(run.highLeadMs).toBe(0);
+          // A gap over FILL_SNAPSHOT_FRAMES: 0.5 s down is one at 250 ms one way, not at 20 or 80.
+          if (spend || ms <= 300) {
+            expect(net.stats.snapshotsApplied - 1).toBe(past ? 1 : 0);
+            expect(host.fillsServed).toBe(1);
+          } else if (ms >= 1_000) {
+            expect(net.stats.snapshotsApplied - 1).toBe(1);
+            expect(host.resyncsServed).toBe(1);
+          }
+        }
+      }
+    }
+    console.log(rows.join('\n'));
+  });
+
+  it('random loss of 5 and 20 % with reordering: every state equal, no snapshot, the frames sent as before', () => {
+    const rows = ['one-way ms | loss | fills asked/served/frames | resyncs | stalls/s | frames B/s per guest | fill B/s per guest'];
+    for (const delay of [0, 20, 80, 150]) {
+      for (const loss of [0.05, 0.2]) {
+        const sim = new Sim(delay * 3 + loss * 100);
+        sim.addHost();
+        const guests = [1, 2, 3].map((i) => sim.addGuest(i, { delay, jitter: delay / 10 + 2, loss, reorder: loss / 2, duplicate: 0 }, 1 + (i - 2) * 0.001));
+        sim.run(3_000);
+        const start = { frames: sim.traffic.frames.bytes, control: sim.traffic.hostControl.bytes, stalls: guests.map((g) => guestNet(g).stats.stalls) };
+        const seconds = 20;
+        sim.run(seconds * 1000);
+        expect(sim.mismatches()).toEqual([]);
+        const host = hostStats(sim);
+        const fills = guests.reduce((sum, g) => sum + guestNet(g).stats.fillRequests, 0);
+        const resyncs = guests.reduce((sum, g) => sum + guestNet(g).stats.resyncRequests, 0);
+        const stalls = guests.reduce((sum, g, i) => sum + guestNet(g).stats.stalls - start.stalls[i]!, 0);
+        rows.push(
+          [
+            delay,
+            `${loss * 100}%`,
+            `${fills}/${host.fillsServed}/${host.framesFilled}`,
+            resyncs,
+            (stalls / 3 / seconds).toFixed(2),
+            Math.round((sim.traffic.frames.bytes - start.frames) / 3 / seconds),
+            Math.round((sim.traffic.hostControl.bytes - start.control) / 3 / seconds),
+          ].join(' | '),
+        );
+        expect(resyncs).toBe(0);
+        expect(host.resyncsRefused).toBe(0);
+        for (const g of guests) expect(guestNet(g).stats.snapshotsApplied).toBe(1);
+      }
+    }
+    console.log(rows.join('\n'));
+  });
+
+  it('eight players: what the host sends with and without dropouts', () => {
+    const rates: number[] = [];
+    for (const dropouts of [false, true]) {
+      const { sim, clients } = perfectLobby(7, { ...PERFECT, delay: 20, jitter: 4 }, 3);
+      const start = { frames: sim.traffic.frames.bytes, control: sim.traffic.hostControl.bytes };
+      const seconds = 12;
+      for (let ms = 0; ms < seconds * 1000; ms += 3_000) {
+        if (dropouts) for (const [i, client] of clients.entries()) sim.at(sim.time + i * 400, () => sim.blackout(client, 150));
+        sim.run(3_000);
+      }
+      expect(sim.mismatches()).toEqual([]);
+      const frames = (sim.traffic.frames.bytes - start.frames) / seconds;
+      const fills = (sim.traffic.hostControl.bytes - start.control) / seconds;
+      console.log(`8 players${dropouts ? ', each guest 150 ms lost every 3 s' : ''}: host sends ${Math.round(frames)} B/s of frames, ${Math.round(fills)} B/s of fills; fills served ${hostStats(sim).fillsServed}, resyncs ${hostStats(sim).resyncsServed}`);
+      rates.push(frames + fills);
+      for (const client of clients) expect(guestNet(client).stats.snapshotsApplied).toBe(1);
+    }
+    expect(rates[1]!).toBeLessThan(rates[0]! * 1.05);
+  });
+
+  it('a guest held behind the host (its snapshot refused) says so after HELD_TICKS, and no longer once it is back', () => {
+    const { sim, clients } = perfectLobby(1, { ...PERFECT, delay: 20, jitter: 2 }, 2);
+    const client = clients[0]!;
+    const net = guestNet(client);
+    const host = sim.host.net as LobbyHost;
+    for (let i = 0; i < RESYNC_LIMIT; i++) {
+      host.receive(client.peer, 'control', encodeResyncRequest('gap'));
+      sim.run(300);
+    }
+    sim.blackout(client, PAST_HISTORY_MS);
+    sim.run(PAST_HISTORY_MS);
+    while (net.stats.fillRequests === 0) sim.run(5);
+    const asked = sim.time;
+    let heldAt = -1;
+    while (heldAt < 0 && sim.time - asked < 3_000) {
+      sim.run(5);
+      if (net.held()) heldAt = sim.time;
+    }
+    expect(net.status()).toBe('running');
+    expect(host.stats.resyncsRefused).toBeGreaterThan(0);
+    expect(heldAt - asked).toBeGreaterThanOrEqual((HELD_TICKS - 1) * TICK_MS);
+    expect(heldAt - asked).toBeLessThanOrEqual((HELD_TICKS + 2) * TICK_MS);
+    while (net.held()) sim.run(100);
+    expect(net.stats.snapshotsApplied).toBe(2);
+    expect(net.status()).toBe('running');
+    expect(sim.mismatches()).toEqual([]);
   });
 });
 
