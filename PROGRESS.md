@@ -711,3 +711,12 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
 - Review: `fix` first. The network test had been cut into three one-second slices with the quickest counted, which dropped the one-off recovery from hostile frames the test is there to bound (it all lands in the first slice); now the whole scenario is built and run three times against the old 5 s. And no lobby case had the 8 × 8 size with the setting extremes: two added. The reviewer's mutations of the board test (a cell twice, a cell outside, a changing second draw, a rect in the margin, two rects overlapping) each failed with the size and cell named.
 - Checked by the lead: the repair's diff read, `npm run check` (1241 tests, 50 s of tests against 59.5 s before).
 - Next: Enter on a screen nobody has seen, and NumpadEnter.
+
+## 2026-12-02: step 21, Enter on a screen nobody has seen
+
+- Built by a builder (opus). One rule in `src/app/shownScreen.ts`: every frame records which screen it drew, and Enter or a click that picks an entry acts only if that is the screen the state shows; otherwise it is dropped. It replaces the give-up question's own flag. `ENTER_CODES` makes the keypad's Enter the same key everywhere. Four browser scripts now wait for the drawn screen before each Enter.
+- With real keys on a production build (the builder's probe, and the reviewer's own): a second Enter 0 to 300 ms after the first on a daily that needs a build leaves the pre-race screen up with no try stored; at 500 and 800 ms the screen (built in about 460 ms here) had been drawn, so it rightly starts the countdown; with the CPU slowed 4× every gap is held back. A held Enter never repeats. A click queued behind a busy main thread is dropped, a keypad Enter queued behind the host's `create` starts no race.
+- Review: `pass`. The reviewer ran the three browser scripts one by one against the local stack (all exit 0), `npm run check` and the shots (identical). One note was half true and is corrected. Checked by the lead: the rule read, `npm run check` (1253 tests).
+- Not checked with real keys: the results' `play` into the next day's pre-race (the clock can't be moved outside `shot`); it goes through the same gate.
+- Found on the way, for a later round (`docs/improvements.md`): a queued Esc after the host's `apply` closes the lobby for everyone.
+- Decision in `SPEC.md`. Next: the countdown and the finish banner go missing.

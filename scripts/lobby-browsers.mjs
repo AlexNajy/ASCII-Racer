@@ -145,8 +145,12 @@ function pace() {
     requestAnimationFrame(frame);
   });
 }
+// Enter acts only on a screen a frame has drawn, so it waits for one.
 const press = async (page, ...keys) => {
-  for (const key of keys) await page.keyboard.press(key);
+  for (const key of keys) {
+    if (key === 'Enter') await until(page, 'the screen drawn', () => window.lobbyDebug().screenDrawn);
+    await page.keyboard.press(key);
+  }
 };
 const debug = (page) => page.evaluate(() => window.lobbyDebug());
 

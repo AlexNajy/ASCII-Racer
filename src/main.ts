@@ -119,6 +119,7 @@ import { cycleChoice, GARAGE_ROWS, garageClick, type GarageChange } from './app/
 import { pointerCell } from './app/pointer.ts';
 import { DEFAULT_PLAYER_SETTINGS, loadSettings, saveSettings, serialiseSettings, type PlayerSettings } from './app/settings.ts';
 import { modifiedKeyOutcome, settingsClick, settingsKey, settingsKeyFromEvent, type SettingsChange } from './app/settingsMenu.ts';
+import { asksQuestion, drawnScreen, ENTER_CODES, screenDrawn } from './app/shownScreen.ts';
 import {
   isFullscreen,
   takeMouseMovement,
@@ -621,6 +622,7 @@ if (lobbyMeshDebug) {
       mesh: debug.state(),
       net: lobbyNetState(),
       drawn: drawnLobbyState(),
+      screenDrawn: onScreen(),
       // The single player car and race, for scripts that drive a daily or unlimited race through the keys.
       car: structuredClone(world.car),
       race: world.race && { phase: world.race.phase, startTick: world.race.startTick, nextGate: world.race.nextGate, finishTick: world.race.finishTick, gates: world.race.route.gates.length },
@@ -1315,7 +1317,7 @@ function drawnLobbyState() {
     race: drawnRace.race && { phase: drawnRace.race.phase, startTick: drawnRace.race.startTick, nextGate: drawnRace.race.nextGate, finishTick: drawnRace.race.finishTick, gates: drawnRace.race.route.gates.length },
     line: drawnRace.line,
     board: drawnRace.board && drawnRace.board.map((row) => ({ ...row })),
-    question: giveUpOnScreen,
+    question: asksQuestion(gameState) && onScreen(),
   };
 }
 const CAMERA_RADIUS = 0.5;
@@ -1413,7 +1415,7 @@ function enter(state: GameState): GameState {
     return startDaily(state, dailyRecord, today, dailyCityBuilt);
   }
   if (!opensDaily(state, today)) {
-    const next = pressEnter(state, giveUpOnScreen);
+    const next = pressEnter(state);
     if (next.kind === 'joinLobby' && state.kind === 'menu' && !lobbyChannels) return joinLobbyAt('', 'unavailable');
     return next.kind === 'createLobby' && state.kind === 'menu' ? { ...next, draft: { ...lobbyDraft } } : next;
   }
@@ -1501,7 +1503,7 @@ canvas.addEventListener('mousemove', (event) => {
 // pointer; elsewhere it captures it.
 trackMouse(canvas, (event) => {
   if (!listShown()) return !hasList(gameState);
-  if (gameState.kind === 'joinLobby') return false;
+  if (gameState.kind === 'joinLobby' || !onScreen()) return false;
   if (gameState.kind === 'settings') {
     const setting = settingUnder(event);
     if (setting) applySettingsChange(settingsClick(gameState, shownPlayerSettings(), setting.index, setting.offset));
@@ -1526,8 +1528,8 @@ trackMouse(canvas, (event) => {
   }
   return false;
 });
-trackKeyPress('Enter', () => {
-  if (devMenu.isOpen()) return;
+trackKeyPress(ENTER_CODES, () => {
+  if (devMenu.isOpen() || !onScreen()) return;
   if (gameState.kind === 'lobby') pressLobbyKey('enter');
   else changeState(enter(gameState));
 });
@@ -1537,8 +1539,11 @@ function canAskGiveUp(texts = GIVE_UP_QUESTION): boolean {
   const textShown = settings.renderMode === RenderMode.Glyphs || settings.renderMode === RenderMode.CrtGlyphs;
   return settings.movement === Movement.Car && textShown && urlParams.hud !== 'test' && giveUpShown(hud.columns, hud.rows, texts);
 }
-// Set by the last frame drawn: Enter gives up (or ends the lobby race) only once the question has been on screen.
-let giveUpOnScreen = false;
+// The screen the last frame drew: Enter and a click act only on a screen drawn, a question only once it was drawn.
+let shownScreen: string | null = null;
+function onScreen(): boolean {
+  return screenDrawn(gameState, shownScreen);
+}
 trackKeyPress('Escape', () => {
   if (devMenu.isOpen()) return;
   if (gameState.kind === 'lobby') pressLobbyKey('escape');
@@ -1550,7 +1555,7 @@ trackKeyPress('KeyL', () => {
 // The lobby's own keys: the host starts and ends races and opens its settings; a refused start or end says so.
 function pressLobbyKey(key: LobbyKey) {
   if (gameState.kind !== 'lobby') return;
-  const { state, start, end } = lobbyKey(gameState, key, { racing: lobbyRacing(), canAsk: canAskGiveUp(END_RACE_QUESTION), onScreen: giveUpOnScreen, now: performance.now() });
+  const { state, start, end } = lobbyKey(gameState, key, { racing: lobbyRacing(), canAsk: canAskGiveUp(END_RACE_QUESTION), onScreen: onScreen(), now: performance.now() });
   if ((start || end) && lobbyLink) raceRefused = (start ? lobbyLink.startRace() : lobbyLink.endRace()) ? null : { end, at: performance.now() };
   changeState(state);
 }
@@ -1700,7 +1705,7 @@ window.addEventListener(
     if (!editing && !key) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (!key || (event.repeat && (key === 'enter' || key === 'escape'))) return;
+    if (!key || (event.repeat && (key === 'enter' || key === 'escape')) || (key === 'enter' && !onScreen())) return;
     if (gameState.kind === 'joinLobby') applyJoinLobbyChange(joinLobbyKey(gameState, key));
     else if (createScreen) applyCreateLobbyChange(createLobbyKey(createScreen, key));
     else if (gameState.kind === 'settings') applySettingsChange(settingsKey(gameState, shownPlayerSettings(), key));
@@ -1753,6 +1758,7 @@ if (probe) {
       take: () => probe.take(),
       state: () => ({
         kind: gameState.kind,
+        screenDrawn: onScreen(),
         phase: shownRace()?.phase ?? null,
         speed: Math.hypot(world.car.velocityX, world.car.velocityZ),
         particles: particles.list.length,
@@ -1913,7 +1919,7 @@ function drawFrame(timeMs: number) {
   carVoices.update(carVoiceFrames, listenerPose(camera), lobby ? lobby.world.carSettings.topSpeed : 0, engineHeard(gameState, world.race !== null));
   probe?.lap('audio');
 
-  giveUpOnScreen = false;
+  let questionShown = false;
   // The HUD's panels this frame, which the other players' names keep clear of; null when no names are drawn.
   let hudRects: HudRect[] | null = null;
   if (gameState.kind === 'dailyResults') resultsBoard?.show(gameState.day);
@@ -1978,9 +1984,10 @@ function drawFrame(timeMs: number) {
         board: board ? { rows: board, hint: hosting ? BOARD_HOST_HINT : BOARD_GUEST_HINT } : null,
         question,
       }, hudRects);
-      giveUpOnScreen = questionDrawn && canAskGiveUp(gameState.kind === 'lobby' ? END_RACE_QUESTION : GIVE_UP_QUESTION);
+      questionShown = questionDrawn && canAskGiveUp(gameState.kind === 'lobby' ? END_RACE_QUESTION : GIVE_UP_QUESTION);
     }
   }
+  shownScreen = drawnScreen(gameState, questionShown);
   if (gameState.kind === 'loading' && !holdLoading && !loadPending) {
     loadPending = true;
     setTimeout(finishLoading);

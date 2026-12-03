@@ -85,6 +85,12 @@ async function until(page: Page, what: string, condition: (arg: any) => unknown,
   }
 }
 
+// Enter acts only on a screen a frame has drawn, so it waits for one.
+async function pressEnter(page: Page): Promise<void> {
+  await until(page, 'the screen drawn', () => (window as any).lobbyDebug().screenDrawn);
+  await page.keyboard.press('Enter');
+}
+
 async function ready(page: Page): Promise<void> {
   // lobbyDebug can be there before the world it reads on a slow page.
   await until(page, 'the menu', () => {
@@ -165,14 +171,14 @@ test("today's daily from the menu to the board through real keys, shared, and us
   await ready(page);
   assert.equal((await debug(page)).state.selected, 0, 'the menu opens on the daily while the try is open');
 
-  await page.keyboard.press('Enter');
+  await pressEnter(page);
   await until(page, 'the pre-race screen', () => (window as any).lobbyDebug().state.kind === 'preRace');
   // The day as the page has it.
   const day: number = (await debug(page)).state.day;
   const { route } = dailyRace(day);
   const preRace = await hudText(page);
   assert.ok(preRace.includes(`${Math.round(route.length)} m`) && preRace.includes(`${route.gates.length} gates`), 'the pre-race screen gives the length and gates');
-  await page.keyboard.press('Enter');
+  await pressEnter(page);
   await until(page, 'the countdown', () => (window as any).lobbyDebug().race?.phase === 'countdown');
   const started = (await debug(page)).daily;
   assert.deepEqual([started.day, started.status], [day, 'started'], 'the try is used when the countdown starts');
@@ -191,7 +197,7 @@ test("today's daily from the menu to the board through real keys, shared, and us
   console.log(`daily ${day}: finished in ${ticks} ticks; ${(await hudText(page)).match(/#\d+ of \d+/)![0]}`);
 
   // Share is selected first and copies the text.
-  await page.keyboard.press('Enter');
+  await pressEnter(page);
   await until(page, 'the entry saying copied', () => (window as any).lobbyHudText().join('\n').includes('copied'));
   const shared = await page.evaluate(() => navigator.clipboard.readText());
   const lines = shared.split('\n');
@@ -205,7 +211,7 @@ test("today's daily from the menu to the board through real keys, shared, and us
   await ready(page);
   assert.equal((await debug(page)).state.selected, 1, 'the menu opens on unlimited once the try is used');
   await page.keyboard.press('ArrowUp');
-  await page.keyboard.press('Enter');
+  await pressEnter(page);
   await until(page, 'the results again', (expected: number) => {
     const d = (window as any).lobbyDebug();
     return d.state.kind === 'dailyResults' && d.state.ticks === expected;

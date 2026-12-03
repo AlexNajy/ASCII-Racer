@@ -1,4 +1,5 @@
 import { NICKNAME_MAX, nicknameCharacter, normaliseNickname, validNickname, VOLUME_STEPS, withCellWidth, withVolume, type PlayerSettings } from './settings.ts';
+import { isEnterCode } from './shownScreen.ts';
 
 // The settings screen's rows and what keys and clicks do on it. Pure: main.ts saves the settings, applies the cell
 // width and toggles fullscreen when told to.
@@ -43,8 +44,6 @@ const MOVE_CODES: Record<string, SettingsKey> = {
   KeyA: 'left',
   ArrowRight: 'right',
   KeyD: 'right',
-  Enter: 'enter',
-  NumpadEnter: 'enter',
   Escape: 'escape',
 };
 
@@ -53,7 +52,7 @@ const EDIT_KEYS: Record<string, SettingsKey> = { Enter: 'enter', Escape: 'escape
 // A keydown as the screen reads it: while editing by the character typed (event.key), else by the key's place
 // (event.code), as the other keys of the game. Null for keys it doesn't use.
 export function settingsKeyFromEvent(code: string, key: string, editing: boolean): SettingsKey | null {
-  if (!editing) return MOVE_CODES[code] ?? null;
+  if (!editing) return isEnterCode(code) ? 'enter' : (MOVE_CODES[code] ?? null);
   return EDIT_KEYS[key] ?? ([...key].length === 1 ? { char: key } : null);
 }
 
