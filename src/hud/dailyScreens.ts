@@ -88,6 +88,7 @@ const PRE_RACE_STYLES: PreRaceStyle[] = [
 ];
 
 export const START_KEYS = 'enter: start   esc: back';
+const LEAVING_SHORT_TEXT = 'leaving = did not finish';
 
 function routeText(route: Route): string {
   return `${Math.round(route.length)} m   ${route.gates.length} gates`;
@@ -95,7 +96,8 @@ function routeText(route: Route): string {
 
 function panelLines(route: Route, compact: boolean): { text: string; color: number }[] {
   const keys = { text: compact ? 'enter: start  esc: back' : START_KEYS, color: SELECTED_COLOR };
-  if (compact) return [{ text: 'used when the countdown starts', color: TEXT_COLOR }, { text: routeText(route), color: ROUTE_COLOR }, keys];
+  // Three lines, none longer than the first: the warning takes the route's line (the map draws the route).
+  if (compact) return [{ text: 'used when the countdown starts', color: TEXT_COLOR }, { text: LEAVING_SHORT_TEXT, color: TEXT_COLOR }, keys];
   return [
     { text: 'the try is used the moment the countdown starts', color: TEXT_COLOR },
     { text: 'closing the page or giving up counts as did not finish', color: TEXT_COLOR },
@@ -172,12 +174,14 @@ function textRect(columns: number, layout: PreRaceLayout) {
   return { left: Math.floor((columns - layout.width) / 2), top: layout.top, width: layout.width, height: layout.height };
 }
 
-// Whether a map panel of this size in the bottom left corner leaves the text its place in the smallest style, the
-// room preRaceLayout needs to show the map at all; true when not even that style fits (nothing is drawn then).
-export function mapFitsPreRace(columns: number, rows: number, day: number, route: Route, map: { width: number; height: number }): boolean {
+// Whether a map panel of this size in the bottom left corner leaves the text its place, the room preRaceLayout needs
+// to show the map at all: in the smallest style with the full sentences (or the compact one where that doesn't fit the
+// grid), or, with `full` false, in the compact one. True when neither fits the grid (nothing is drawn then).
+export function mapFitsPreRace(columns: number, rows: number, day: number, route: Route, map: { width: number; height: number }, full = false): boolean {
   const mapRect = { left: MARGIN, top: rows - MARGIN - map.height, width: map.width, height: map.height };
   if (mapRect.top < MARGIN || mapRect.left + mapRect.width + MARGIN > columns) return false;
-  const smallest = placeStyle(columns, rows, day, route, PRE_RACE_STYLES[PRE_RACE_STYLES.length - 1]);
+  const styles = full ? PRE_RACE_STYLES.slice(-2) : PRE_RACE_STYLES.slice(-1);
+  const smallest = styles.map((style) => placeStyle(columns, rows, day, route, style)).find((layout) => layout !== null);
   return !smallest || apart(textRect(columns, smallest), mapRect);
 }
 
@@ -205,8 +209,9 @@ export interface PreRaceScreen {
 }
 
 export function drawPreRaceScreen(grid: TextGrid, { day, route, minimap, tick }: PreRaceScreen): void {
-  const fits = fitMinimap(minimap, grid.rows, grid.columns - 2 * MARGIN, (width, height) =>
-    mapFitsPreRace(grid.columns, grid.rows, day, route, { width, height }),
+  // The largest scale that leaves the full sentences their place, else the largest that leaves the compact text its.
+  const fits = [true, false].some((full) =>
+    fitMinimap(minimap, grid.rows, grid.columns - 2 * MARGIN, (width, height) => mapFitsPreRace(grid.columns, grid.rows, day, route, { width, height }, full)),
   );
   const { width, height } = minimap.layout;
   const layout = preRaceLayout(grid.columns, grid.rows, day, route, fits ? { width, height } : null);

@@ -138,6 +138,10 @@ const SHOTS = [
   { name: 'daily-board-tiny', camera: null, mode: 'glyphs', tick: 5080, gate: 10, state: 'dailyresults', day: 329, board: 3 },
   { name: 'daily-board-empty', camera: null, mode: 'glyphs', tick: 5400, state: 'dailyresults', day: 329, dnf: true, board: 0 },
   { name: 'daily-board-glyph16', camera: null, mode: 'glyphs', tick: 5080, gate: 10, state: 'dailyresults', day: 329, board: 300, cell: 16 },
+  // 800 x 500 at the default glyph size: the minimap is wide, so the banner takes its smaller forms, the minimap steps down and the pre-race panel keeps its full sentences.
+  { name: 'race-countdown-small', camera: null, mode: 'glyphs', tick: 40, viewport: [800, 500] },
+  { name: 'race-finished-small', camera: null, mode: 'glyphs', tick: 600, gate: 10, viewport: [800, 500] },
+  { name: 'daily-prerace-small', camera: null, mode: 'glyphs', tick: 300, state: 'daily', day: 329, viewport: [800, 500] },
   { name: 'daily-giveup', camera: null, mode: 'glyphs', tick: 420, drive: true, state: 'dailyrace', day: 329, giveup: true },
 ];
 
