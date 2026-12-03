@@ -369,7 +369,7 @@ describe('lobby session', () => {
     expect(host.view().members).toHaveLength(2);
   });
 
-  it("a guest's lost connection: reconnecting, back with its place, closed if it stays away", async () => {
+  it("a guest's lost connection: reconnecting, back with its place, lost if it stays away", async () => {
     const server = new Server();
     const clock = new Clock();
     const host = await hostOn(server, clock);
@@ -384,8 +384,11 @@ describe('lobby session', () => {
     expect(host.view().members.map((m) => m.peer)).toEqual(order);
     server.down = true;
     server.drop(server.live('ABCDEF').find((c) => c.payload?.peer === b.view().self)!);
-    await clock.advance(GUEST_LOST_MS);
-    expect(b.view().status).toBe('closed');
+    await clock.advance(GUEST_LOST_MS - 1);
+    expect(b.view().status).toBe('reconnecting');
+    await clock.advance(1);
+    expect(b.view().status).toBe('lost'); // its own connection, not the lobby
+    expect(host.view().status).toBe('open');
   });
 
   it('a changed settings text reaches the guests', async () => {

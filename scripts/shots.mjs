@@ -29,7 +29,7 @@ const EYE = 1.2;
 // entry: the menu entry selected (0 is the first), with state 'results' the finish screen's option, 'dailyresults'
 // its entry (0 share, 1 menu), 'settings', 'garage' and 'createlobby' the row.
 // edit: with state 'settings', the nickname being typed; with 'createlobby', the seed's digits; with 'joinlobby', the code.
-// joinstatus: with 'joinlobby', the status line (joining, notFound, full, versionMismatch, unavailable, closed).
+// joinstatus: with 'joinlobby', the status line (joining, notFound, full, versionMismatch, unavailable, closed, lost).
 // members: with 'lobby', a made-up lobby of that many players (the player hosting; guest: true, a guest).
 // lobbyrace: with 'lobby', a held lobby race (src/dev/sampleRace.ts): 'countdown' and 'racing' that many ticks in,
 // 'watching' the player arriving after the start, 'ended' the results board that many ticks after the host's end;
@@ -101,6 +101,7 @@ const SHOTS = [
   { name: 'join-lobby', camera: null, mode: 'glyphs', tick: 5400, state: 'joinlobby', edit: 'SHW2' },
   { name: 'join-lobby-joining', camera: null, mode: 'glyphs', tick: 5400, state: 'joinlobby', edit: 'SHW242', joinstatus: 'joining' },
   { name: 'join-lobby-closed', camera: null, mode: 'glyphs', tick: 5400, state: 'joinlobby', edit: 'SHW242', joinstatus: 'closed' },
+  { name: 'join-lobby-lost', camera: null, mode: 'glyphs', tick: 5400, state: 'joinlobby', edit: 'SHW242', joinstatus: 'lost' },
   { name: 'join-lobby-glyph16', camera: null, mode: 'glyphs', tick: 5400, state: 'joinlobby', edit: 'SHW242', joinstatus: 'notFound', cell: 16, viewport: [640, 400] },
   { name: 'lobby-members', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', drive: true, members: 5 },
   { name: 'lobby-members-full', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', drive: true, members: 8, viewport: [1280, 720] },

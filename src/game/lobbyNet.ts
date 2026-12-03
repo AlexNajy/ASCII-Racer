@@ -1108,10 +1108,12 @@ export class LobbyGuest {
   private mismatch = false; // the host's last message was of another protocol version
   private received: Received[] = Array.from({ length: FRAME_BUFFER }, () => ({ tick: -1, frame: null }));
   private newestSeen = -1;
+  private newestHeard = -1; // the newest frame tick in any packet, also past the buffer
   private overflow = false; // a frame past the buffer arrived
   private firstFrameAt = -1; // local tick
   private lastUseful = 0; // local tick a packet last brought a frame that could be applied
   private lastPacket = -1;
+  private rejoinUntil = -1; // local tick until which no resync is asked: the host's join snapshot may be on its way
   private lastRequest = -Infinity;
   private lastHello = -Infinity; // local tick a hello last went out
   private startAt: number;
@@ -1278,6 +1280,9 @@ export class LobbyGuest {
     if (!decoded.ok) return this.refuse(decoded.fault);
     this.mismatch = false;
     const { frames, margin } = decoded.value;
+    // No frame reached it for as long as the host keeps a car whose link is down: its join's snapshot may be coming.
+    if (this.synced && this.newestHeard >= 0 && frames[0]!.tick - this.newestHeard > LINK_GRACE_TICKS) this.rejoinUntil = this.localTicks + SNAPSHOT_WAIT;
+    this.newestHeard = Math.max(this.newestHeard, frames[frames.length - 1]!.tick);
     this.lastPacket = this.localTicks;
     if (this.firstFrameAt < 0) this.firstFrameAt = this.localTicks;
     const next = this.synced ? this.world.state.tick : -1;
@@ -1322,7 +1327,9 @@ export class LobbyGuest {
   private takeSnapshot(snapshot: Snapshot): void {
     const { slots, racePeers, state } = snapshot;
     this.heldSnapshot = null;
-    if (!this.wantSnapshot && this.synced) return;
+    // Unasked, only one the frames can't reach: the join's after the host dropped the car.
+    const next = this.world.state.tick;
+    if (!this.wantSnapshot && this.synced && (this.received[next % FRAME_BUFFER]!.tick === next || state.tick - next < GAP_TICKS)) return;
     if (this.everSynced && state.tick < this.world.state.tick) return;
     // Only now its race's route: a snapshot not wanted costs no generation, and one past the budget waits.
     if (state.race && !this.affordRoute(state.race.seed, state.tick)) {
@@ -1629,6 +1636,7 @@ export class LobbyGuest {
   // When a snapshot is needed.
   private check(): void {
     if (this.synced) {
+      if (this.localTicks < this.rejoinUntil) return;
       const next = this.world.state.tick;
       if (this.overflow) {
         this.overflow = false;

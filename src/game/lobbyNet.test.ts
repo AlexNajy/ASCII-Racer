@@ -1076,6 +1076,32 @@ describe('lobby net: a host and its guests', { timeout: 120_000 }, () => {
     expect(sim.mismatches()).toEqual([]);
   });
 
+  // The host dropped its car after LINK_GRACE_TICKS and sends the join's snapshot once the link is back; the guest,
+  // still synced on its old state, used to ignore it, ask for a resync the host refused (it had just sent one) and
+  // get its snapshot only from a second request.
+  for (const [delay, down] of [[0, 25_000], [20, 25_000], [80, 25_000], [20, 7_000], [80, 7_000]] as const) {
+    it(`a guest whose link was down past the grace takes the join's snapshot: no resync request (${delay} ms, ${down / 1000} s down)`, () => {
+      const sim = new Sim(12);
+      sim.addHost();
+      const client = sim.addGuest(1, { ...PERFECT, delay, jitter: delay / 10 });
+      sim.run(3_000);
+      const guest = guestNet(client);
+      expect(guest.ownSlot()).toBe(1);
+      sim.linkDown(client, down);
+      sim.run(down);
+      expect((sim.host.net as LobbyHost).slotOf(client.peer)).toBe(-1);
+      const before = { requests: guest.stats.resyncRequests, snapshots: guest.stats.snapshotsApplied, served: hostStats(sim).resyncsServed + hostStats(sim).resyncsRefused };
+      sim.run(3_000);
+      expect(guest.status()).toBe('running');
+      expect(guest.ownSlot()).toBeGreaterThan(0);
+      expect(sim.host.last - client.last).toBeLessThan(10);
+      expect(guest.stats.snapshotsApplied - before.snapshots).toBe(1);
+      expect(guest.stats.resyncRequests - before.requests).toBe(0);
+      expect(hostStats(sim).resyncsServed + hostStats(sim).resyncsRefused - before.served).toBe(0);
+      expect(sim.mismatches()).toEqual([]);
+    });
+  }
+
   it('a delayed snapshot older than the state is ignored: the guest never goes backwards', () => {
     const { sim, clients } = perfectLobby(1, { ...PERFECT, delay: 50 }, 3);
     const client = clients[0]!;

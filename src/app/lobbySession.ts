@@ -62,11 +62,11 @@ export interface LobbySessionDeps {
 }
 
 export type HostStatus = 'connecting' | 'open' | 'reconnecting' | 'unavailable';
-export type GuestStatus = 'joining' | 'joined' | 'reconnecting' | 'notFound' | 'full' | 'versionMismatch' | 'closed' | 'unavailable';
+export type GuestStatus = 'joining' | 'joined' | 'reconnecting' | 'notFound' | 'full' | 'versionMismatch' | 'closed' | 'lost' | 'unavailable';
 export type LobbyStatus = HostStatus | GuestStatus;
 
 // Where a guest's session ends; the session does nothing more after one.
-export const GUEST_ENDS: readonly GuestStatus[] = ['notFound', 'full', 'versionMismatch', 'closed', 'unavailable'];
+export const GUEST_ENDS: readonly GuestStatus[] = ['notFound', 'full', 'versionMismatch', 'closed', 'lost', 'unavailable'];
 
 export interface LobbyView {
   role: LobbyRole;
@@ -81,7 +81,7 @@ export interface LobbyView {
 
 export const JOIN_TIMEOUT_MS = 10_000; // a guest with no host by then: no lobby with that code
 export const HOST_GRACE_MS = 8_000; // the host gone this long closes the lobby (a quick reconnect doesn't)
-export const GUEST_LOST_MS = 30_000; // a guest's own connection gone this long closes it for them
+export const GUEST_LOST_MS = 30_000; // a guest's own connection gone this long ends the lobby for them (`lost`)
 export const CONNECT_TIMEOUT_MS = 15_000; // a channel not tracked by then is tried again
 export const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000];
 export const RETRY_JITTER = 0.5; // each delay times 0.75 to 1.25, so clients don't retry in lockstep
@@ -339,7 +339,7 @@ export class LobbySession {
     if (this.role === 'host' && !this.opened && this.tries + 1 >= MAX_CONNECT_TRIES) return this.end('unavailable');
     if (this.status === 'open' || this.status === 'joined') this.set('reconnecting');
     if (this.role === 'guest' && this.status === 'reconnecting' && !this.pending('guestLost')) {
-      this.later('guestLost', GUEST_LOST_MS, () => this.end('closed'));
+      this.later('guestLost', GUEST_LOST_MS, () => this.end('lost'));
     }
     const base = RETRY_DELAYS_MS[Math.min(this.tries, RETRY_DELAYS_MS.length - 1)];
     const random = Math.min(1, Math.max(0, this.deps.random()));

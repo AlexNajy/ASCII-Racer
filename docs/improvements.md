@@ -70,6 +70,8 @@ Known, worth doing, not yet in the roadmap. The next round's triage takes from h
 - (round 2) The frame in which a lobby fills is still long after the meshes are made early (first-time code and GC, and a 19 ms task for the guest's first 8-car prediction just before it). One mesh a frame, or warming the prediction, would spread it at 4× CPU.
 - (round 2, found in step 22) A host's settings change made while its connect or reconnect track is still in flight is not tracked (`setSettings` in `lobbySession.ts` tracks only when `tracked`), so guests keep the old settings until the next change. Older than step 22. Right: the track in flight is followed by one with the newest settings.
 - (round 2, found in step 22) The presence decoder (`lobbyRealtimeOptions`) always uses the library's protocol 2 serializer; if supabase-js changed its default protocol, every Realtime frame would throw, and only `npm run backend:test` (the real server) would notice, not `npm run check` (its fake socket sends protocol 2 frames). Worth a look at every supabase-js update.
+- (round 2, found in step 22) A guest whose Realtime websocket is cut while its link to the host holds keeps its car and drives on, but the host's panel counts it out (`1/8 players`) until its presence is back. Cosmetic: the count should include members whose link is open.
+- (round 2, found in step 22) The round 1 dropout schedule (150 ms down every 3 s) still has 45 to 54 resync requests a minute refused; that is step 22's third sub-step.
 
 ## Left, with the reason
 
@@ -88,6 +90,7 @@ Known, worth doing, not yet in the roadmap. The next round's triage takes from h
 - (round 2) A 10-minute real lobby (1× CPU, a race every 3 minutes) grows by about 0.1 MB of heap a minute with no long task; the daily's results board refreshing for 150 s stays in budget. Nothing to build.
 - (round 2) Everything of the sound that could be measured is as decided, except the click under "later round".
 - (round 2, step 22) The presence filter bounds one meta, not how many presence keys or metas a frame holds: 100 000 honest-shaped keys cost 155 ms of filtering on top of the 287 ms the library's parse takes anyway. The server, not the page, is where a lobby of 100 000 presences has to be refused.
+- (round 2, step 22) A mesh's offers are counted once across all its links up to `MAX_ATTEMPT` (1 000 000), and at the maximum every later link fails. A host would have to make offers at 10 a second for 28 hours; retries are paced by the backoff. Not worth a rollover.
 
 ## Never checked
 

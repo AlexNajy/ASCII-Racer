@@ -3,8 +3,8 @@ import type { SettingsKey } from './settingsMenu.ts';
 
 // The join lobby screen: a code typed straight in and a status line. Pure: main.ts starts the join when told to.
 
-export type JoinStatus = 'joining' | 'notFound' | 'full' | 'versionMismatch' | 'unavailable' | 'closed';
-export const JOIN_STATUSES: readonly JoinStatus[] = ['joining', 'notFound', 'full', 'versionMismatch', 'unavailable', 'closed'];
+export type JoinStatus = 'joining' | 'notFound' | 'full' | 'versionMismatch' | 'unavailable' | 'closed' | 'lost';
+export const JOIN_STATUSES: readonly JoinStatus[] = ['joining', 'notFound', 'full', 'versionMismatch', 'unavailable', 'closed', 'lost'];
 
 export const JOIN_STATUS_TEXT: Record<JoinStatus, string> = {
   joining: 'joining...',
@@ -13,6 +13,7 @@ export const JOIN_STATUS_TEXT: Record<JoinStatus, string> = {
   versionMismatch: 'game updated: reload',
   unavailable: 'lobbies unavailable',
   closed: 'lobby closed',
+  lost: 'connection lost',
 };
 
 export interface JoinLobbyScreen {

@@ -318,7 +318,7 @@ describe('parseUrlParams', () => {
     expect(parseUrlParams('?state=joinlobby').state).toBe('joinLobby');
     const join = parseUrlParams('?state=joinlobby&edit=ABC2&joinstatus=notFound');
     expect([join.edit, join.joinStatus]).toEqual(['ABC2', 'notFound']);
-    for (const bad of ['?state=joinlobby&edit=abc', '?state=joinlobby&edit=ABC2345', '?state=joinlobby&edit=AB0', '?state=joinlobby&joinstatus=lost', '?joinstatus=full']) {
+    for (const bad of ['?state=joinlobby&edit=abc', '?state=joinlobby&edit=ABC2345', '?state=joinlobby&edit=AB0', '?state=joinlobby&joinstatus=gone', '?joinstatus=full']) {
       expect(() => parseUrlParams(bad), bad).toThrow();
     }
     expect(parseUrlParams('?state=lobby&members=5').members).toBe(5);

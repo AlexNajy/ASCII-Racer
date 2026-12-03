@@ -94,6 +94,9 @@ export const MIN_OFFER_GAP_MS = 500; // an answerer takes at most one offer per 
 // An offer for a link that is open is kept this long and taken if the link is lost meanwhile (an offerer that tore its
 // side down: the answerer notices within SILENT_MS + PING_MS), still inside the offerer's ATTEMPT_MS.
 export const HELD_OFFER_MS = 10_000;
+// The server takes a broadcast for a member whose own connection is away without it ever arriving there, so an offer
+// still unanswered is sent again this often within its attempt; longer than an answer's ICE_GATHER_MS.
+export const OFFER_RESEND_MS = 3_000;
 export const DISCONNECT_GRACE_MS = 5_000; // a connection `disconnected` this long is torn down
 export const PING_MS = 1_000;
 export const SILENT_MS = 5_000; // nothing heard from an open link this long tears it down
@@ -165,6 +168,9 @@ export class PeerMesh {
   private controlListeners = new Set<Listener>();
   private closed = false;
   private pending = new Map<string, { signal: Signal; at: number }>(); // the latest offer per peer not a member
+  // Offers counted across every link of this mesh, so a link made again for a member that came back still offers newer
+  // than what the other side took from the link before (same epoch).
+  private attempts = 0;
   signalsSent = 0; // broadcasts this mesh made, for the measurements
 
   constructor(deps: PeerMeshDeps) {
@@ -362,7 +368,7 @@ export class PeerMesh {
 
   // The connection and its channels closed; the link itself and its retry and wait timers stay.
   private teardown(link: Link): void {
-    for (const name of ['attempt', 'gather', 'ping', 'disconnected', 'healthy']) this.cancel(link, name);
+    for (const name of ['attempt', 'gather', 'resend', 'ping', 'disconnected', 'healthy']) this.cancel(link, name);
     const { conn, inputs, control } = link;
     link.conn = link.inputs = link.control = null;
     link.gathering = null;
@@ -408,9 +414,8 @@ export class PeerMesh {
     this.teardown(link);
     this.cancel(link, 'retry');
     this.setState(link, 'connecting');
-    if (link.attempt >= MAX_ATTEMPT) return this.setState(link, 'failed');
-    link.attempt++;
-    const attempt = link.attempt;
+    if (this.attempts >= MAX_ATTEMPT) return this.setState(link, 'failed');
+    const attempt = (link.attempt = ++this.attempts);
     let conn: MeshConnection;
     try {
       conn = this.connection(link);
@@ -497,11 +502,19 @@ export class PeerMesh {
   private sendDescription(link: Link, conn: MeshConnection, event: string, epoch: number, attempt: number): void {
     const sdp = conn.localSdp();
     if (!sdp || sdp.length > MAX_SDP_LENGTH) return this.failed(link, conn);
+    this.broadcast(link, conn, event, { from: this.deps.self, to: link.peer, epoch, attempt, sdp });
+  }
+
+  private broadcast(link: Link, conn: MeshConnection, event: string, payload: Record<string, unknown>): void {
     this.signalsSent++;
-    const payload = { from: this.deps.self, to: link.peer, epoch, attempt, sdp };
     this.deps.send(event, payload).then(
       (through) => {
-        if (!through && !this.closed && link.conn === conn) this.failed(link, conn);
+        if (this.closed || link.conn !== conn) return;
+        if (!through) return this.failed(link, conn);
+        if (event === OFFER_EVENT)
+          this.later(link, 'resend', OFFER_RESEND_MS, () => {
+            if (link.conn === conn && !link.answered && link.state === 'connecting') this.broadcast(link, conn, event, payload);
+          });
       },
       () => {
         if (!this.closed && link.conn === conn) this.failed(link, conn);
