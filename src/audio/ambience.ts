@@ -41,9 +41,13 @@ export function ambienceSound(input: AmbienceInput, tuning: AmbienceTuning, out:
 }
 
 const NOISE_SECONDS = 16;
-// Every noise source plays the same buffer; the first all of it, the others this much of it, so no cycle shorter than the
-// buffer carries more than a third of the noise's power.
+// Every noise source plays the same buffer; the first all of it, the others this much of it.
 const SHORT_LOOP_SECONDS = [11.3, 7.7];
+// Where in the buffer each source starts. Two sources at positions p and q (seconds) differ by their offsets plus whole
+// multiples of 0.1 s (the loop lengths are 160, 113 and 77 tenths, coprime), so they never play the same samples while
+// every offset difference lies a third of a tenth (33 ms) off that grid: 0, 3.1333 and 5.0667 differ by 3.1333, 5.0667
+// and 1.9333, thirds of a tenth off. 33 ms is ten times the rumble band's correlation time (about 3 ms at 140 Hz, Q 1.5).
+export const NOISE_OFFSETS = [0, 3.1333, 5.0667];
 const NOISE_SEED = 0xc17;
 const HIGHPASS_Q = Math.SQRT1_2;
 const PARAM_SECONDS = 0.05;
@@ -145,7 +149,7 @@ export function buildAmbience(context: ContextLike, output: NodeLike, count: <T 
   humLfo.connect(humDepth);
   humDepth.connect(graph.humGain.gain);
 
-  for (const source of graph.noises) source.start(0);
+  graph.noises.forEach((source, i) => source.start(0, NOISE_OFFSETS[i]));
   for (const osc of [...graph.hum, ...graph.lfos]) osc.start(0);
   return graph;
 }

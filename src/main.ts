@@ -4,7 +4,7 @@ import { browserContextFactory, createAudio, installGestureStart, installVisibil
 import { ambienceHeard, createAmbience } from './audio/ambience.ts';
 import { createCarVoices, inferThrottle, listenerPose, voiceFrame, type CarVoiceFrame } from './audio/carVoices.ts';
 import { createEngine, engineHeard, engineSpeed } from './audio/engine.ts';
-import { createThuds } from './audio/impacts.ts';
+import { createThuds, hardestImpact } from './audio/impacts.ts';
 import { createRaceCues, createRaceSounds, cueShownEvent, observeRace, takeCue } from './audio/raceSounds.ts';
 import { createScreech } from './audio/tyres.ts';
 import { createAudioTuning } from './audio/tuning.ts';
@@ -680,6 +680,10 @@ const audio = createAudio(urlParams.shot ? null : browserContextFactory(), audio
 audio.setLevels(playerSettings.volume, playerSettings.muted);
 if (!urlParams.shot) installGestureStart(window, audio);
 installVisibility(document, audio);
+// An impact kept for the next frame is dropped when the tab is hidden: it would thud on coming back.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) lobbyHardest = null;
+});
 stopGame = () => {
   try {
     audio.stop();
@@ -1158,8 +1162,8 @@ function lobbyImpacts(lobby: LobbyWorld, ownSlot: number) {
     const car = lobby.state.cars[slot];
     if (!impact || !car) return;
     if (lobbyThrown && lobbyThrown.length < 1000) lobbyThrown.push({ slot, tick: lobby.state.tick - 1, speed: impact.speed });
-    crashDebris(impact, car, slot === ownSlot ? MAX_PARTICLES : OTHER_CARS_PARTICLE_LIMIT);
-    if (slot === ownSlot && (!lobbyHardest || impact.speed > lobbyHardest.speed)) lobbyHardest = impact;
+    if (!document.hidden) crashDebris(impact, car, slot === ownSlot ? MAX_PARTICLES : OTHER_CARS_PARTICLE_LIMIT);
+    if (slot === ownSlot) lobbyHardest = hardestImpact(lobbyHardest, impact, document.hidden);
   });
 }
 // What is drawn of the lobby: the running simulation's world, or a held shot's.
@@ -1899,8 +1903,8 @@ function drawFrame(timeMs: number) {
       setTimeout(() => checkReplay(finished, car));
     }
     if (impact) {
-      crashDebris(impact);
-      if (!frameImpact.hardest || impact.speed > frameImpact.hardest.speed) frameImpact.hardest = impact;
+      if (!document.hidden) crashDebris(impact);
+      frameImpact.hardest = hardestImpact(frameImpact.hardest, impact, document.hidden);
       if (urlParams.audioDebug && impactLog.length < 1000) impactLog.push(impact.speed);
     }
     driftParticles();

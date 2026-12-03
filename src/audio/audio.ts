@@ -138,6 +138,17 @@ export function noiseBuffer(context: ContextLike, seconds: number, seed: number)
   return buffer;
 }
 
+// One noise buffer per context and seed, for voices that all play the same noise (a copy per voice cost 12 ms for seven).
+const sharedNoises = new WeakMap<ContextLike, Map<string, BufferLike>>();
+export function sharedNoise(context: ContextLike, seconds: number, seed: number): BufferLike {
+  let noises = sharedNoises.get(context);
+  if (!noises) sharedNoises.set(context, (noises = new Map()));
+  const key = `${seconds}:${seed}`;
+  let buffer = noises.get(key);
+  if (!buffer) noises.set(key, (buffer = noiseBuffer(context, seconds, seed)));
+  return buffer;
+}
+
 function decibels(amplitude: number): number {
   return amplitude > 0 ? Math.max(FLOOR_DB, 20 * Math.log10(amplitude)) : FLOOR_DB;
 }

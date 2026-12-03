@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createAudio } from './audio.ts';
 import { FakeContext } from './fakeContext.ts';
-import { allowThud, createThuds, NODES_PER_THUD, thudGate, thudSound } from './impacts.ts';
+import { allowThud, createThuds, hardestImpact, NODES_PER_THUD, thudGate, thudSound } from './impacts.ts';
 import { createAudioTuning, DEFAULT_IMPACT_TUNING } from './tuning.ts';
 
 const tuning = DEFAULT_IMPACT_TUNING;
@@ -190,5 +190,34 @@ describe('createThuds', () => {
       for (const osc of context.oscillators) osc.onended?.();
     }
     expect(offsets.size).toBeGreaterThan(10);
+  });
+});
+
+describe('hardestImpact', () => {
+  const soft = { speed: 4 };
+  const hard = { speed: 12 };
+
+  it('keeps the hardest impact of the steps a frame ran, from either mode', () => {
+    expect(hardestImpact(null, soft, false)).toBe(soft);
+    expect(hardestImpact(soft, hard, false)).toBe(hard);
+    expect(hardestImpact(hard, soft, false)).toBe(hard);
+  });
+
+  it('drops an impact from a step taken while the tab is hidden, so no thud plays when it comes back', () => {
+    expect(hardestImpact(null, hard, true)).toBeNull();
+    expect(hardestImpact(soft, hard, true)).toBe(soft);
+    // A lobby's steps while hidden, then the first frame shown: the frame takes nothing and nothing thuds.
+    const context = new FakeContext();
+    const tuned = createAudioTuning();
+    const audio = createAudio(() => context, tuned);
+    audio.setLevels(8, false);
+    const thuds = createThuds(audio, tuned);
+    audio.start();
+    for (const hidden of [true, false]) {
+      let kept: { speed: number } | null = null;
+      for (const speed of [20, 9, 15]) kept = hardestImpact(kept, { speed }, hidden);
+      if (kept) thuds.hit(kept.speed, 1, 0, true);
+      expect(thuds.played()).toBe(hidden ? 0 : 1);
+    }
   });
 });

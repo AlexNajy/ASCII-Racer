@@ -770,3 +770,12 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
 - Not proven: a real zoom and a real move between screens in a headed browser; Firefox and Safari.
 - For the owner: `CLAUDE.md` still says the dev menu is the one HTML exception.
 - Decisions in `SPEC.md`. Next: sound that isn't as decided, the last sub-step of the round.
+
+## 2026-12-02: step 21, sound that isn't as decided; the step is complete
+
+- Built by a builder (sonnet). An impact from a step taken while the tab is hidden is dropped, its debris too (`hardestImpact` in `audio/impacts.ts`; the kept impact is cleared when the tab hides). The hum's three noise loops start at offsets 0, 3.1333 and 5.0667 s, a third of the loops' common 0.1 s grid apart, so no two ever play the same samples (closest 33 ms); no gain changed. Engine and tyre noise are made once per audio context (`sharedNoise`) and shared by every voice. `CarVoices.clear()` is gone (the per-frame `update` with no cars already fades and frees the voices); the node counts in `docs/sound.md` are measured again (56 in single player, 239 with seven voices).
+- Measured by the builder and again by the reviewer against the committed code (the real hum rendered offline, 1800 s): settled level -28.29 → -28.33 dB (unchanged); the first 8 s from 5.4 dB over it to 0.7; the first 30 s from 2.25 to 0.18; the window at 870 s from 2.9 to 0.8; the worst 8 s window anywhere now 0.9. The per-second level swings about ±2 dB by design (it did before), so "within 1 dB" was read on window means. Noise buffers sample for sample the same as before at three sample rates. Seven voices built in one frame: 10.8–16.4 ms → 0.6–2.7 ms.
+- Review: `pass`; one note in `docs/lobbies.md` corrected by the lead. `npm run backend:test` green in review; `npm run check` (1324 tests) by the lead; the 83 shots byte-identical.
+- Nobody has heard any of it: measured, not listened to.
+- Step 21 is complete: eight sub-steps, each built, reviewed and checked. Reviews returned `fix` on six of the eight first tries (one a missing `SPEC.md` line that was the lead's to write); every repair is described in the entries above. Tests went from 1201 to 1324.
+- Next: the pull request `Step 21: Improvements 1`. Its merge deploys two migrations (`runs` closed to the browser's roles, `store_run` making the attempt) and the functions to the hosted project before the site, as every merge does. Then round 2, which starts from the 20 items waiting in `docs/improvements.md`.
