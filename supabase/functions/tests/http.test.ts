@@ -107,9 +107,9 @@ Deno.test('no identity: no or a malformed Authorization header, or a token the a
 });
 
 Deno.test('the handler gets the body, the verified user and the clock', async () => {
-  const { calls, handler } = setup(undefined, () => Promise.resolve({ code: 409, body: { error: 'noAttempt' } }));
+  const { calls, handler } = setup(undefined, () => Promise.resolve({ code: 409, body: { error: 'tooLate' } }));
   const response = await handler(post('{"day":330}'));
-  assertEquals(await answer(response), [409, { error: 'noAttempt' }]);
+  assertEquals(await answer(response), [409, { error: 'tooLate' }]);
   assertEquals(response.headers.get('content-type'), 'application/json');
   assertEquals(response.headers.get('access-control-allow-origin'), '*');
   assertEquals(calls.handled, [{ body: { day: 330 }, userId: USER, nowMs: 1234 }]);

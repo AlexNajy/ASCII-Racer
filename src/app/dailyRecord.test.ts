@@ -98,6 +98,11 @@ describe('daily record', () => {
     expect(parseDailyRecord(JSON.stringify({ ...dnf, sent: { status: 'stored', ticks: 7 } }))?.sent).toBeNull();
   });
 
+  it("loads an older page's noAttempt refusal as not sent, so the run is sent again", () => {
+    const fields = JSON.parse(serialiseDailyRecord(FINISHED));
+    expect(parseDailyRecord(JSON.stringify({ ...fields, sent: { status: 'refused', reason: 'noAttempt' } }))).toEqual(FINISHED);
+  });
+
   it("shows the server's time once it stored the run", () => {
     expect(recordTicks(FINISHED)).toBe(6);
     expect(recordTicks({ ...FINISHED, sent: { status: 'stored', ticks: 9 } })).toBe(9);

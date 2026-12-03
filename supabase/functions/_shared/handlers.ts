@@ -34,15 +34,15 @@ export interface StoredRun {
 
 export interface Store {
   startAttempt(userId: string, day: number): Promise<boolean>; // true when the attempt is new
-  hasAttempt(userId: string, day: number): Promise<boolean>;
   runTicks(userId: string, day: number): Promise<number | null>;
-  // Run and log together; when a run for that try is there already nothing changes and its ticks come back.
+  // Run and log together, with the try's attempt when it has none; when a run for that try is there already nothing
+  // changes and its ticks come back.
   storeRun(run: StoredRun): Promise<{ stored: boolean; ticks: number }>;
 }
 
 const OK = 200;
 const MALFORMED = 400;
-const CONFLICT = 409; // the request doesn't fit the server's state: version, day, attempt
+const CONFLICT = 409; // the request doesn't fit the server's state: version, day
 const UNPROCESSABLE = 422; // the run itself is refused: nickname, log, replay
 
 function refuse(code: number, error: string, extra: Record<string, unknown> = {}): Reply {
@@ -100,7 +100,8 @@ export async function submitRun(body: unknown, userId: string, nowMs: number, st
   if (!validNickname(nickname)) return refuse(UNPROCESSABLE, 'invalidNickname');
   const dayRefusal = submitDayRefusal(day, nowMs);
   if (dayRefusal) return refuse(CONFLICT, dayRefusal);
-  if (!(await store.hasAttempt(userId, day))) return refuse(CONFLICT, 'noAttempt');
+  // No attempt needed: a run whose start-attempt never reached the server still counts within its window, and
+  // storeRun makes the attempt with it.
   const storedTicks = await store.runTicks(userId, day);
   if (storedTicks !== null) return { code: OK, body: { status: 'alreadyStored', ticks: storedTicks } };
 

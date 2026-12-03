@@ -1,7 +1,8 @@
--- store_run: a run and its log together or not at all, a second run for the same try reported and left alone.
+-- store_run: a run and its log together or not at all, a second run for the same try reported and left alone, the
+-- try's attempt made with a run that has none.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(19);
+select plan(27);
 
 insert into auth.users (id, is_anonymous) values
   ('00000000-0000-0000-0000-00000000000a', true),
@@ -67,12 +68,51 @@ select throws_ok(
   '23514', null, 'ticks out of range are refused'
 );
 select throws_ok(
-  $$select * from public.store_run('00000000-0000-0000-0000-00000000000b', 11, 5000, 'bee', 1, 'AQID')$$,
-  '23503', null, 'a run without an attempt is refused'
+  $$select * from public.store_run('00000000-0000-0000-0000-00000000000b', 11, 5000, 'bee', 1, 'not base64!')$$,
+  '23514', null, 'a log that fails its check is refused without an attempt too'
+);
+select is(
+  (select count(*) from public.attempts where user_id = '00000000-0000-0000-0000-00000000000b' and day = 11),
+  0::bigint, 'and makes no attempt'
 );
 select is(
   (select count(*) from public.run_logs where user_id = '00000000-0000-0000-0000-00000000000b'),
   0::bigint, 'no log was left by the refused calls'
+);
+
+select results_eq(
+  $$select * from public.store_run('00000000-0000-0000-0000-00000000000b', 11, 5000, 'bee', 1, 'AQID')$$,
+  $$values (true, 5000)$$,
+  'a run without an attempt is stored'
+);
+select results_eq(
+  $$select count(*), bool_and(started_at is not null) from public.attempts
+    where user_id = '00000000-0000-0000-0000-00000000000b' and day = 11$$,
+  $$values (1::bigint, true)$$,
+  'and its attempt is made with it'
+);
+select results_eq(
+  $$select log from public.run_logs where user_id = '00000000-0000-0000-0000-00000000000b' and day = 11$$,
+  $$values ('AQID'::text)$$,
+  'with its log'
+);
+select results_eq(
+  $$select * from public.store_run('00000000-0000-0000-0000-00000000000b', 11, 4000, 'bee', 1, 'BBBB')$$,
+  $$values (false, 5000)$$,
+  'a second run for that try reports the stored ticks'
+);
+select is(
+  (select count(*) from public.attempts where user_id = '00000000-0000-0000-0000-00000000000b' and day = 11),
+  1::bigint, 'and leaves one attempt'
+);
+
+select throws_ok(
+  $$select * from public.store_run('00000000-0000-0000-0000-0000000000ff', 10, 5000, 'nobody', 1, 'AQID')$$,
+  '23503', null, 'a run of no user is refused'
+);
+select is(
+  (select count(*) from public.attempts where user_id = '00000000-0000-0000-0000-0000000000ff'),
+  0::bigint, 'and makes no attempt'
 );
 
 reset role;
@@ -93,11 +133,11 @@ select throws_ok(
 
 reset role;
 select is(
-  (select count(*) from public.runs where user_id = '00000000-0000-0000-0000-00000000000b'),
-  0::bigint, 'b still has no run'
+  (select count(*) from public.runs where user_id = '00000000-0000-0000-0000-00000000000b' and day = 10),
+  0::bigint, 'b still has no run of day 10'
 );
-select is((select count(*) from public.runs), 1::bigint, 'one run in all');
-select is((select count(*) from public.run_logs), 1::bigint, 'one log in all');
+select is((select count(*) from public.runs), 2::bigint, 'two runs in all');
+select is((select count(*) from public.run_logs), 2::bigint, 'two logs in all');
 
 select * from finish();
 rollback;

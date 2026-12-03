@@ -29,9 +29,6 @@ export function restStore(supabaseUrl: string, serviceKey: string): Store {
       });
       return rows(inserted).length === 1;
     },
-    async hasAttempt(userId, day) {
-      return rows(await call(`attempts?select=day&${key(userId, day)}`)).length === 1;
-    },
     async runTicks(userId, day) {
       const [run] = rows(await call(`runs?select=ticks&${key(userId, day)}`));
       return run ? Number(run.ticks) : null;
