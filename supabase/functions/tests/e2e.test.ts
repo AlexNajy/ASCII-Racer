@@ -153,6 +153,7 @@ Deno.test('daily functions end to end', async (t) => {
   const a = await signUp();
   const b = await signUp();
   const c = await signUp();
+  const d = await signUp(); // only starts an attempt, for a to not see
 
   await t.step('no identity: refused with 401 and nothing stored', async () => {
     const [, payload] = a.token.split('.');
@@ -214,12 +215,26 @@ Deno.test('daily functions end to end', async (t) => {
     assertEquals((await serviceRows('run_logs', a.id)).map((row) => row.log), [driven.text]);
   });
 
-  await t.step('the player reads its run but no log', async () => {
-    const runs = await rest(`runs?select=day,ticks,nickname&user_id=eq.${a.id}`, PUBLISHABLE_KEY, a.token);
-    assertEquals(runs, { status: 200, json: [{ day, ticks: driven.ticks, nickname: 'e2e racer' }] });
-    const logs = await rest('run_logs?select=log', PUBLISHABLE_KEY, a.token);
-    assert(logs.status === 401 || logs.status === 403, `run_logs answered ${logs.status}`);
-    assertEquals((logs.json as { code?: string }).code, '42501');
+  await t.step('the player sees its run only on the board: no row of runs or run_logs, no other attempt', async () => {
+    const board = parseDailyResults((await dailyResults(day, as(a))).json);
+    assertEquals([board?.own?.ticks, board?.top.find((row) => row.own)?.nickname], [driven.ticks, 'e2e racer']);
+    for (
+      const path of [
+        'runs?select=*',
+        `runs?select=*&day=eq.${day}`,
+        `runs?select=day,ticks,nickname&user_id=eq.${a.id}`,
+        'attempts?select=*,runs(*)',
+        'run_logs?select=*',
+        `run_logs?select=log&user_id=eq.${a.id}`,
+      ]
+    ) {
+      const { status, json } = await rest(path, PUBLISHABLE_KEY, a.token);
+      assertEquals([status, (json as { code?: string }).code], [403, '42501'], path);
+    }
+    assertEquals((await call('start-attempt', { day }, as(d))).json, { status: 'started' });
+    const attempts = await rest('attempts?select=user_id,day', PUBLISHABLE_KEY, a.token);
+    assertEquals(attempts, { status: 200, json: [{ user_id: a.id, day }] });
+    assertEquals(await rest(`attempts?select=day&user_id=eq.${d.id}`, PUBLISHABLE_KEY, a.token), { status: 200, json: [] });
   });
 
   await t.step('a second submit gives the stored run without a replay', async () => {

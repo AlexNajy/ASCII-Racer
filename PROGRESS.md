@@ -730,3 +730,12 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
 - Checked by the lead: pictures at 800 × 500 (block `3` under the timer, map at full scale), 1280 × 720 glyph 10 (`> FINISH <`), 1440 × 900 glyph 12 (`>>  3  <<` in the timer's frame); `npm run check` (1265 tests); `npm run shots`: the 80 old pictures byte-identical, three new 800 × 500 spots.
 - For the owner (`docs/improvements.md`): on cramped grids the countdown is one line or sits in the timer's frame, present but weak; bigger would cost the map a scale.
 - Decision in `SPEC.md`. Next: other players' identities readable from `runs`.
+
+## 2026-12-02: step 21, other players' identities readable from `runs`
+
+- Built by a builder (opus): a new migration (`20261202000000_runs_private.sql`) drops the policy on `runs`, takes every privilege on it from the browser's roles and makes `daily_results` `security definer` (body unchanged, `search_path = ''`, execute for signed-in players only). pgTAP pins the grants, the one remaining policy (`attempts: own`), that `daily_results` is the only definer function in `public`, and that a player's `select` on `runs` is denied; the end-to-end test reads the player's run through the board and asserts 403 on six direct paths.
+- Shown on the local stack before and after: `GET /rest/v1/runs?select=*&day=eq.9000` as a player went from every row with `user_id` and `created_at` to 403 `permission denied`; `rpc/daily_results` byte-identical.
+- Review: `pass`, as a security review: grants, policies, default privileges, publications and the OpenAPI root read on the stack; a probe with three users tried filters, casts, embeds, counts, ranges, writes and odd RPC arguments and read nothing of another player; the function's body read as a definer function. `npm run backend:test` passed for the builder and the reviewer (pgTAP, lint, Deno, lobby and daily browser tests); `npm run check` by the lead (1265 tests).
+- The hosted project was not touched: it gets the migration from the deploy when the step merges. The old site keeps working against the new database (it only calls `daily_results`).
+- Not checked: whether the hosted project exposes GraphQL (with no grant on `runs` it would have nothing to show there either).
+- Decision in `SPEC.md`. Next: a run the server never heard the start of.
