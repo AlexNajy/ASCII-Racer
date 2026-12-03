@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { defaultLobbySettings, MAX_PLAYERS, serialiseLobbySettings } from '../game/lobbySettings.ts';
 import { lobbyVersionKey } from '../game/lobbyVersion.ts';
+import { createRandom } from '../math/random.ts';
 import { CAR_COLORS } from '../render/models/palettes.ts';
 import type { Timer } from './dailyBackend.ts';
 import { MAX_JOINED, type LobbyPresence } from './lobbyMember.ts';
@@ -22,8 +23,11 @@ import {
   HOST_SILENT_MS,
   JOIN_TIMEOUT_MS,
   LobbySession,
+  lobbyNetHost,
   MAX_CODE_TRIES,
   RETRY_DELAYS_MS,
+  SEATS_BURST,
+  SEATS_REFILL_MS,
   SETTINGS_MIN_GAP_MS,
   type LobbyChannel,
   type LobbyChannelHandlers,
@@ -63,10 +67,13 @@ async function flush() {
 // One realtime server: channels by code, every presence change sent to every channel of the code, metas in the
 // order they arrived (a track moves its meta to the end), any number under one peer id. As on the real server, a
 // socket that is gone without a word (dropped, stalled) keeps its meta until the server times it out (expire).
+// `late`: presence and broadcasts reach each channel only when the test delivers them (each channel's in order, as
+// over one socket, but the channels in any order), as a slow network does.
 class Server {
   channels = new Map<string, Set<FakeChannel>>();
   order: FakeChannel[] = [];
   down = false; // new channels fail to subscribe
+  late = false;
   opened: string[] = [];
   refs = 0;
   open(code: string, handlers: LobbyChannelHandlers): FakeChannel {
@@ -84,14 +91,19 @@ class Server {
     set.add(channel);
     this.channels.set(channel.code, set);
     channel.handlers.status('subscribed');
-    channel.handlers.presence(this.metas(channel.code));
+    this.tell(channel);
+  }
+  tell(channel: FakeChannel) {
+    const metas = this.metas(channel.code);
+    if (this.late) channel.inbox.push(() => channel.handlers.presence(metas));
+    else channel.handlers.presence(metas);
   }
   metas(code: string): unknown[] {
     const set = this.channels.get(code);
     return this.order.filter((c) => set?.has(c) && c.payload).map((c) => ({ ...c.payload, presence_ref: c.ref }));
   }
   changed(code: string) {
-    for (const channel of this.channels.get(code) ?? []) if (!channel.stalled) channel.handlers.presence(this.metas(code));
+    for (const channel of this.channels.get(code) ?? []) if (!channel.stalled) this.tell(channel);
   }
   // The client's socket is gone (its side notices); the server keeps its meta until expire.
   drop(channel: FakeChannel) {
@@ -120,6 +132,7 @@ class FakeChannel implements LobbyChannel {
   ref = '';
   closed = false;
   stalled = false; // the network is gone but the server hasn't noticed: presence stays, nothing goes through
+  inbox: (() => void)[] = []; // presence and broadcasts not delivered yet (Server.late)
   sent: { event: string; payload: unknown }[] = [];
   readonly server: Server;
   readonly code: string;
@@ -144,8 +157,16 @@ class FakeChannel implements LobbyChannel {
   async send(event: string, payload: Record<string, unknown>) {
     if (this.stalled) return false;
     this.sent.push({ event, payload });
-    for (const other of this.server.live(this.code)) if (other !== this && !other.stalled) other.handlers.broadcast(event, payload);
+    for (const other of this.server.live(this.code)) {
+      if (other === this || other.stalled) continue;
+      if (this.server.late) other.inbox.push(() => other.handlers.broadcast(event, payload));
+      else other.handlers.broadcast(event, payload);
+    }
     return true;
+  }
+  deliver() {
+    const next = this.inbox.shift();
+    if (next && !this.closed) next();
   }
   close() {
     this.closed = true;
@@ -787,5 +808,198 @@ describe('lobby session', () => {
     await clock.advance(0);
     expect(guest.view().status).toBe('joined');
     expect(host.view().members).toHaveLength(2);
+  });
+
+  describe('two joiners for the last place, their presence arriving late and in any order', () => {
+    type Pick = (ready: FakeChannel[], roles: { a: FakeChannel; b: FakeChannel; host: FakeChannel }) => FakeChannel;
+    const first =
+      (...names: ('a' | 'b' | 'host')[]): Pick =>
+      (ready, roles) =>
+        names.map((name) => roles[name]).find((channel) => ready.includes(channel)) ?? ready[0];
+    const schedules: [string, Pick][] = [
+      ['a first', first('a', 'b')],
+      ['b first', first('b', 'a')],
+      ['host first', first('host', 'a', 'b')],
+      ['host last', (ready, roles) => ready.find((channel) => channel !== roles.host) ?? ready[0]],
+      ...Array.from({ length: 24 }, (_, seed): [string, Pick] => {
+        const random = createRandom(seed + 1);
+        return [`random ${seed + 1}`, (ready) => ready[Math.floor(random() * ready.length)]];
+      }),
+    ];
+
+    async function lastPlace(smaller: 'a' | 'b', ahead: 'a' | 'b' | null, pick: Pick) {
+      const server = new Server();
+      const clock = new Clock();
+      const host = await hostOn(server, clock);
+      const seated: LobbySession[] = [];
+      for (let i = 0; i < MAX_PLAYERS - 2; i++) seated.push(await guestOn(server, clock));
+      const before = new Set(server.live('ABCDEF'));
+      server.late = true;
+      const [low, high] = [self(), self()];
+      const selves = smaller === 'a' ? { a: low, b: high } : { a: high, b: low };
+      const join = (name: 'a' | 'b') =>
+        LobbySession.guest({ ...deps(server, clock, selves[name]).deps, now: () => clock.time + 1_000_000 + (ahead === name ? 3_600_000 : 0) }, 'ABCDEF');
+      const a = join('a');
+      const b = join('b');
+      await flush();
+      const [aChannel, bChannel] = server.live('ABCDEF').filter((channel) => !before.has(channel));
+      const roles = { a: aChannel, b: bChannel, host: server.live('ABCDEF').find((c) => c.payload?.role === 'host')! };
+      for (let idle = 0; idle < 3; ) {
+        const ready = [...server.live('ABCDEF'), aChannel, bChannel].filter((channel, i, all) => channel.inbox.length > 0 && all.indexOf(channel) === i);
+        if (ready.length === 0) {
+          idle++;
+          await clock.advance(SEATS_REFILL_MS);
+          continue;
+        }
+        idle = 0;
+        pick(ready, roles).deliver();
+        await flush();
+      }
+      return { host, seated, a, b, server };
+    }
+
+    for (const smaller of ['a', 'b'] as const) {
+      for (const ahead of [null, 'a', 'b'] as const) {
+        it(`${smaller} has the smaller peer id, ${ahead ? `${ahead}'s clock is an hour ahead` : 'the same clock'}: exactly one is refused, the same one everywhere`, async () => {
+          for (const [name, pick] of schedules) {
+            const { host, seated, a, b, server } = await lastPlace(smaller, ahead, pick);
+            const statuses = [a, b].map((session) => session.view().status);
+            expect([...statuses].sort(), name).toEqual(['full', 'joined']);
+            const [inside, outside] = statuses[0] === 'joined' ? [a, b] : [b, a];
+            for (const session of [host, ...seated, inside]) {
+              const shown = session.view().members.map((m) => m.peer);
+              expect(shown, name).toHaveLength(MAX_PLAYERS);
+              expect(shown, name).toContain(inside.view().self);
+              expect(shown, name).not.toContain(outside.view().self);
+            }
+            expect(seated.every((session) => session.view().status === 'joined'), name).toBe(true);
+            expect(server.live('ABCDEF'), name).toHaveLength(MAX_PLAYERS);
+          }
+        });
+      }
+    }
+  });
+
+  it("a full lobby: a seated guest's reconnect keeps its place; one that leaves and comes back takes the free place", async () => {
+    const server = new Server();
+    const clock = new Clock();
+    const host = await hostOn(server, clock);
+    const guests: LobbySession[] = [];
+    for (let i = 0; i < MAX_PLAYERS - 1; i++) guests.push(await guestOn(server, clock));
+    const [first] = guests;
+    const old = server.live('ABCDEF').find((c) => c.payload?.peer === first.view().self)!;
+    server.drop(old);
+    server.expire(old);
+    await clock.advance(RETRY_DELAYS_MS[0] * 2);
+    expect(first.view().status).toBe('joined');
+    expect(host.view().members).toHaveLength(MAX_PLAYERS);
+    expect(host.view().members.map((m) => m.peer)).toContain(first.view().self);
+    const me = self();
+    const last = guests.at(-1)!;
+    last.leave();
+    await clock.advance(0);
+    const again = await guestOn(server, clock, 'ABCDEF', me);
+    expect(again.view().status).toBe('joined');
+    expect(host.view().members.map((m) => m.peer)).toContain(me.peer);
+  });
+
+  it("a host tracks once; the guests it shows go in its beats, at once on a change, SEATS_BURST at once, then one per SEATS_REFILL_MS", async () => {
+    const server = new Server();
+    const clock = new Clock();
+    const host = await hostOn(server, clock);
+    const hostChannel = server.live('ABCDEF').find((c) => c.payload?.role === 'host')!;
+    let tracks = 0;
+    const track = hostChannel.track.bind(hostChannel);
+    hostChannel.track = (presence) => (tracks++, track(presence));
+    const guest = await guestOn(server, clock);
+    const beats = () => hostChannel.sent.filter((s) => s.event === BEAT_EVENT).map((s) => (s.payload as { seats: string }).seats);
+    expect(beats()).toEqual([guest.view().self]);
+    expect(hostChannel.payload?.seating).toBe(true);
+    for (let i = 0; i < 20; i++) {
+      const churn = await server.raw();
+      await churn.track({ ...guestMeta(guest), peer: i.toString(16).padStart(16, 'c'), nickname: `churn${i}` });
+      churn.close();
+    }
+    expect(beats().length).toBeLessThanOrEqual(SEATS_BURST);
+    await clock.advance(HOST_BEAT_MS);
+    expect(beats().length).toBeLessThanOrEqual(SEATS_BURST + HOST_BEAT_MS / SEATS_REFILL_MS + 1);
+    expect(beats().at(-1)).toBe(guest.view().self);
+    expect(tracks).toBe(0);
+    expect(host.view().status).toBe('open');
+  });
+
+  it("a host whose presence is there but whose beats never arrive: a joiner ends not found, not full", async () => {
+    const server = new Server();
+    const clock = new Clock();
+    const host = await hostOn(server, clock);
+    const hostChannel = server.live('ABCDEF').find((c) => c.payload?.role === 'host')!;
+    hostChannel.send = async () => true;
+    const guest = await guestOn(server, clock);
+    expect(guest.view().status).toBe('joining');
+    expect(server.live('ABCDEF').some((c) => c.payload?.peer === guest.view().self)).toBe(true);
+    await clock.advance(JOIN_TIMEOUT_MS);
+    expect(guest.view().status).toBe('notFound');
+    expect(host.view().status).toBe('open');
+  });
+
+  it("a host whose beats stop: a joiner its last beat left out with seven guests present ends full", async () => {
+    const server = new Server();
+    const clock = new Clock();
+    const host = await hostOn(server, clock);
+    const seated: LobbySession[] = [];
+    for (let i = 0; i < MAX_PLAYERS - 2; i++) seated.push(await guestOn(server, clock));
+    const hostChannel = server.live('ABCDEF').find((c) => c.payload?.role === 'host')!;
+    hostChannel.send = async () => true;
+    const joiner = await guestOn(server, clock);
+    const seventh = await server.raw(); // the host saw it first
+    await seventh.track({ ...guestMeta(seated[0]), peer: 'dddddddddddddddd', nickname: 'seventh' });
+    await clock.advance(0);
+    expect(joiner.view().status).toBe('joining');
+    const joinerChannel = server.live('ABCDEF').find((c) => c.payload?.peer === joiner.view().self)!;
+    const seats = [...seated.map((session) => session.view().self), 'dddddddddddddddd'].join('');
+    joinerChannel.handlers.broadcast(BEAT_EVENT, { peer: host.view().self, seats });
+    await clock.advance(JOIN_TIMEOUT_MS);
+    expect(joiner.view().status).toBe('full');
+  });
+
+  it("a host without the seating marker whose echo of the joiner never arrives: not found, not full", async () => {
+    const server = new Server();
+    const clock = new Clock();
+    const host = await hostOn(server, clock);
+    const oldHost = await server.raw('GHJKLM');
+    await oldHost.track({ ...hostMeta(host), peer: 'bbbbbbbbbbbbbbbb' });
+    host.leave();
+    server.late = true;
+    const guest = LobbySession.guest(deps(server, clock).deps, 'GHJKLM');
+    await clock.advance(0);
+    const guestChannel = server.live('GHJKLM').find((c) => c !== oldHost)!;
+    guestChannel.deliver(); // the first presence, with the host; the echo of its own track stays in the inbox
+    await flush();
+    expect(server.live('GHJKLM').some((c) => c.payload?.peer === guest.view().self)).toBe(true);
+    await clock.advance(JOIN_TIMEOUT_MS);
+    expect(guest.view().status).toBe('notFound');
+  });
+
+  it("a guest's view keeps its host while the host's presence is away, so its lobby simulation can start then", async () => {
+    const server = new Server();
+    const clock = new Clock();
+    const host = await hostOn(server, clock);
+    const guest = await guestOn(server, clock);
+    const hostPeer = host.view().self;
+    expect(lobbyNetHost('guest', guest.view().self, guest.view())).toBe(hostPeer);
+    server.down = true;
+    const hostChannel = server.live('ABCDEF').find((c) => c.payload?.peer === hostPeer)!;
+    server.drop(hostChannel);
+    server.expire(hostChannel);
+    await clock.advance(RETRY_DELAYS_MS[0]);
+    expect(guest.view().status).toBe('joined'); // within the grace
+    expect(guest.view().members.map((m) => m.peer)).not.toContain(hostPeer);
+    expect(lobbyNetHost('guest', guest.view().self, guest.view())).toBe(hostPeer); // loading ending now still starts it
+    server.down = false;
+    await clock.advance(RETRY_DELAYS_MS[1] * 2);
+    expect(guest.view().members.map((m) => m.peer)).toContain(hostPeer);
+    expect(lobbyNetHost('guest', guest.view().self, guest.view())).toBe(hostPeer);
+    expect(lobbyNetHost('host', hostPeer, null)).toBe(hostPeer);
+    expect(lobbyNetHost('guest', guest.view().self, null)).toBe(null);
   });
 });

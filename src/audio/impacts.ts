@@ -84,6 +84,13 @@ export function allowThud(
   return true;
 }
 
+// The hardest of the impacts kept so far and a new one. A step taken while the tab is hidden (a lobby keeps stepping on its
+// timer and messages) gives nothing: its thud would play when the tab comes back, late.
+export function hardestImpact<T extends { speed: number }>(kept: T | null, next: T, hidden: boolean): T | null {
+  if (hidden) return kept;
+  return !kept || next.speed > kept.speed ? next : kept;
+}
+
 const NOISE_SECONDS = 0.5; // longer than any crunch
 const NOISE_SEED = 0xb0d7;
 const DELAY_SECONDS = 0.005; // scheduled a moment ahead, never in the past

@@ -7,6 +7,7 @@ import { drawMinimap, fitMinimap, type Minimap, type MinimapCar, type MinimapMar
 import {
   ARROW_PANEL_HEIGHT,
   ARROW_PANEL_WIDTH,
+  BANNER_FORMS,
   BANNER_HEIGHT,
   BANNER_WIDTH,
   drawArrow,
@@ -15,6 +16,7 @@ import {
   raceBanner,
   TIMER_HEIGHT,
   TIMER_WIDTH,
+  type Banner,
 } from './raceHud.ts';
 import type { TextGrid } from './textGrid.ts';
 
@@ -107,18 +109,21 @@ function numberRows(kmh: number): string[] {
 interface Element {
   rect: Rect;
   draw: () => void;
+  kind?: 'timer' | 'banner';
 }
 
-// The race elements in order; each needs the ones before it, so a grid too small drops the banner first, then
-// the arrow, then the timer. None is placed over the speedometer or the minimap.
-function raceElements(grid: TextGrid, { race, tick, guidance }: RaceHudValues, taken: Rect[]): Element[] {
+// The race elements in order; each needs the ones before it, so a grid too small drops the large banner first, then
+// the arrow, then the timer. None is placed over the speedometer or the minimap. The large banner keeps its place
+// whether or not it shows anything; without it the banner is placed last, only while it is due (fitBanner).
+// `frame.banner` is what the timer writes into its top frame line.
+function raceElements(grid: TextGrid, { race, tick, guidance }: RaceHudValues, taken: Rect[], frame: { banner: Banner }): Element[] {
   const timer = timerRect(grid);
   const arrow = { left: timer.left + TIMER_WIDTH + MARGIN, top: MARGIN, width: ARROW_PANEL_WIDTH, height: ARROW_PANEL_HEIGHT };
-  const banner = { left: Math.floor((grid.columns - BANNER_WIDTH) / 2), top: MARGIN + TIMER_HEIGHT + MARGIN, width: BANNER_WIDTH, height: BANNER_HEIGHT };
+  const banner = bannerRect(grid, BANNER_WIDTH, BANNER_HEIGHT);
   const elements: Element[] = [
-    { rect: timer, draw: () => drawTimer(grid, timer.left, timer.top, raceTicks(race, tick), race.nextGate, race.route.gates.length) },
+    { rect: timer, draw: () => drawTimer(grid, timer.left, timer.top, raceTicks(race, tick), race.nextGate, race.route.gates.length, frame.banner), kind: 'timer' },
     { rect: arrow, draw: () => drawArrow(grid, arrow.left, arrow.top, guidance) },
-    { rect: banner, draw: () => drawBanner(grid, banner.left, banner.top, raceBanner(race, tick)) },
+    { rect: banner, draw: () => drawBanner(grid, banner.left, banner.top, raceBanner(race, tick)), kind: 'banner' },
   ];
   const placed: Element[] = [];
   for (const element of elements) {
@@ -126,6 +131,42 @@ function raceElements(grid: TextGrid, { race, tick, guidance }: RaceHudValues, t
     placed.push(element);
   }
   return placed;
+}
+
+// Without the large banner's place, a due banner takes the first of its forms (largest first) under the timer that is
+// inside the grid and clear of everything placed and of the question while it is asked; with none its word goes into
+// the timer's frame. A question not asked leaves its place to the banner, writing around it.
+function fitBanner(grid: TextGrid, { race, tick }: RaceHudValues, elements: Element[], asked: Question | null, frame: { banner: Banner }): Element | null {
+  if (!elements.some(({ kind }) => kind === 'timer') || elements.some(({ kind }) => kind === 'banner')) return null;
+  const banner = raceBanner(race, tick);
+  if (!banner) return null;
+  const around = [...elements.map(({ rect }) => rect), ...(asked ? [asked.rect] : [])];
+  for (const form of BANNER_FORMS) {
+    const size = form.size(banner);
+    if (!size) continue;
+    const rect = bannerRect(grid, size.width, size.height);
+    if (inside(grid, rect) && around.every((other) => apart(rect, other))) return { rect, draw: () => form.draw(grid, rect.left, rect.top, banner), kind: 'banner' };
+  }
+  frame.banner = banner;
+  return null;
+}
+
+function bannerRect(grid: TextGrid, width: number, height: number): Rect {
+  return { left: Math.floor((grid.columns - width) / 2), top: MARGIN + TIMER_HEIGHT + MARGIN, width, height };
+}
+
+// The rectangle of the banner fitBanner placed on each grid at the last call, so that the cells of a form that went
+// (the banner over, or a smaller form while a question is asked) are erased: no other element owns them.
+const fittedBanners = new WeakMap<TextGrid, Rect>();
+
+function eraseOldBanner(grid: TextGrid, fitted: Rect | null, kept: Rect[]): void {
+  const old = fittedBanners.get(grid);
+  if (fitted) fittedBanners.set(grid, fitted);
+  else fittedBanners.delete(grid);
+  if (!old || (fitted && old.left === fitted.left && old.top === fitted.top && old.width === fitted.width && old.height === fitted.height)) return;
+  for (let y = old.top; y < old.top + old.height; y++) {
+    for (let x = old.left; x < old.left + old.width; x++) if (!within(kept, x, y)) grid.erase(x, y);
+  }
 }
 
 function timerRect(grid: TextGrid): Rect {
@@ -203,6 +244,7 @@ export function drawHud(grid: TextGrid, { speed, topSpeed, minimap, race, lobby,
   const left = grid.columns - MARGIN - PANEL_WIDTH;
   const top = grid.rows - MARGIN - PANEL_HEIGHT;
   const elements: Element[] = [];
+  const frame: { banner: Banner } = { banner: null };
   if (left >= 0 && top >= 0) {
     const draw = () => (speed === null ? grid.fill(left, top, PANEL_WIDTH, PANEL_HEIGHT) : drawSpeedometer(grid, left, top, speed, topSpeed));
     elements.push({ rect: { left, top, width: PANEL_WIDTH, height: PANEL_HEIGHT }, draw });
@@ -220,7 +262,7 @@ export function drawHud(grid: TextGrid, { speed, topSpeed, minimap, race, lobby,
         elements.push({ rect: { left: MARGIN, top: mapTop, width, height }, draw: () => drawMinimap(grid, minimap.minimap, MARGIN, mapTop, minimap.car, route, minimap.others) });
       }
     }
-    if (race) elements.push(...raceElements(grid, race, elements.map(({ rect }) => rect)));
+    if (race) elements.push(...raceElements(grid, race, elements.map(({ rect }) => rect), frame));
     // A line goes in the first free row from the top: under the timer, then under the banner.
     const placeLine = (text: string): boolean => {
       const size = lineSize(text);
@@ -255,8 +297,11 @@ export function drawHud(grid: TextGrid, { speed, topSpeed, minimap, race, lobby,
   }
   const asking = lobbyQuestion ?? (race?.giveUp === undefined ? undefined : { asked: race.giveUp, texts: GIVE_UP_QUESTION });
   const question = asking ? questionPlace(grid, elements.map(({ rect }) => rect), asking.texts) : null;
-  if (placed) placed.push(...elements.map(({ rect }) => rect), ...(question ? [question.rect] : []));
   const asked = asking?.asked === true;
+  const fitted = race ? fitBanner(grid, race, elements, asked ? question : null, frame) : null;
+  if (fitted) elements.push(fitted);
+  eraseOldBanner(grid, fitted?.rect ?? null, [...elements.map(({ rect }) => rect), ...(question ? [question.rect] : [])]);
+  if (placed) placed.push(...elements.map(({ rect }) => rect), ...(question ? [question.rect] : []));
   for (const element of elements) {
     if (question?.over && asked && overlaps(element.rect, question.rect)) blankExcept(grid, element.rect, question.rect);
     else element.draw();

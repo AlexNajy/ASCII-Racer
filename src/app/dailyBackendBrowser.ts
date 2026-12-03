@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { withDeadline, type Auth, type BackendConfig, type Timer, type Transport } from './dailyBackend.ts';
+import { fetchBoard, withDeadline, type Auth, type BackendConfig, type Timer, type Transport } from './dailyBackend.ts';
 
 // The browser's pieces of the daily backend: the functions over plain fetch with exactly these headers (the functions'
 // CORS allows authorization, x-client-info, apikey and content-type), and the anonymous sign-in through supabase-js,
@@ -7,6 +7,7 @@ import { withDeadline, type Auth, type BackendConfig, type Timer, type Transport
 
 export const REQUEST_TIMEOUT_MS = 15_000; // every request, the functions' and the library's own
 export const AUTH_TIMEOUT_MS = 20_000; // a whole sign-in or refresh, however many requests and retries the library makes
+const BOARD_TIMEOUT_MS = 2 * (AUTH_TIMEOUT_MS + REQUEST_TIMEOUT_MS); // sign-in and call, then a refresh and the call again
 
 // The library's fetch with a timeout, together with any signal the library passes.
 function timedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -102,14 +103,13 @@ export function browserBackend(config: BackendConfig): BrowserBackend {
     auth: { token, refresh },
     timer,
     client,
-    // Bounded as a whole: the sign-in, the library's loading and the call itself.
+    // Bounded as a whole: the sign-in, the library's loading, the call and its one repeat after a refresh.
     results(day) {
       const call = async () => {
-        if (!(await token())) return null;
-        const { data, error } = await (await client()).rpc('daily_results', { run_day: day });
-        return error ? null : (data as unknown);
+        const { status, data, error } = await (await client()).rpc('daily_results', { run_day: day });
+        return { status, data: data as unknown, error };
       };
-      return withDeadline<unknown>(call(), AUTH_TIMEOUT_MS + REQUEST_TIMEOUT_MS, null, timer);
+      return withDeadline<unknown>(fetchBoard({ token, refresh }, call), BOARD_TIMEOUT_MS, null, timer);
     },
     async userId() {
       const { data } = await (await client()).auth.getSession();

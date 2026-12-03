@@ -113,6 +113,10 @@ export class FakeContext implements ContextLike {
     this.state = 'running';
     return Promise.resolve();
   }
+  close() {
+    this.state = 'closed';
+    return Promise.resolve();
+  }
   createGain() {
     const node = Object.assign(new FakeNode(), { gain: param() });
     this.gains.push(node);

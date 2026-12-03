@@ -1,4 +1,4 @@
-import { noiseBuffer, type Audio, type BufferSourceLike, type ContextLike, type FilterLike, type GainLike, type NodeLike, type OscillatorLike } from './audio.ts';
+import { sharedNoise, type Audio, type BufferSourceLike, type ContextLike, type FilterLike, type GainLike, type NodeLike, type OscillatorLike } from './audio.ts';
 import { SAME_VOICE, SILENCE_SECONDS, type VoiceSpread } from './engine.ts';
 import type { AudioTuning, TyreTuning } from './tuning.ts';
 
@@ -86,7 +86,7 @@ export function buildScreech(
     level: gain(0),
     highpass: filter('highpass', tuning.highpassHertz, HIGHPASS_Q),
   };
-  graph.noise.buffer = noiseBuffer(context, NOISE_SECONDS, NOISE_SEED);
+  graph.noise.buffer = sharedNoise(context, NOISE_SECONDS, NOISE_SEED);
   graph.noise.loop = true;
   graph.wobble.type = 'sine';
   graph.wobble.frequency.value = tuning.wobbleHertz;

@@ -55,7 +55,7 @@ export function sampleLobby(code: string, settings: LobbySettings, count: number
   }));
   const self = members[0].peer;
   const ordered = hostIndex === 0 ? members : [members[hostIndex], ...members.filter((_, i) => i !== hostIndex)];
-  return { role: hostIndex === 0 ? 'host' : 'guest', code, status: hostIndex === 0 ? 'open' : 'joined', members: ordered, self, settings, settingsText };
+  return { role: hostIndex === 0 ? 'host' : 'guest', code, status: hostIndex === 0 ? 'open' : 'joined', members: ordered, self, host: members[hostIndex].peer, settings, settingsText };
 }
 
 // Made-up links to the sample's other members: round-trip times, one still connecting, one that failed.

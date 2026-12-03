@@ -153,6 +153,10 @@ Deno.test('daily functions end to end', async (t) => {
   const a = await signUp();
   const b = await signUp();
   const c = await signUp();
+  const d = await signUp(); // only starts an attempt, for a to not see
+  const e = await signUp(); // never starts an attempt
+  const f = await signUp();
+  const g = await signUp();
 
   await t.step('no identity: refused with 401 and nothing stored', async () => {
     const [, payload] = a.token.split('.');
@@ -185,10 +189,13 @@ Deno.test('daily functions end to end', async (t) => {
     report('1 MB body refused', ms);
   });
 
-  await t.step('submitting without starting', async () => {
-    const { status, json } = await call('submit-run', run(driven.text), as(a));
-    assertEquals([status, json], [409, { error: 'noAttempt' }]);
+  await t.step('a refused run without starting makes no attempt and opens no board', async () => {
+    const cut = encodeLogText(driven.log.slice(0, driven.log.length - 60));
+    const { status, json } = await call('submit-run', run(cut), as(a));
+    assertEquals([status, json], [422, { error: 'logEnded' }]);
     assertEquals(await serviceRows('runs', a.id), []);
+    assertEquals(await serviceRows('attempts', a.id), []);
+    assertEquals(await dailyResults(day, as(a)), { status: 200, json: null });
   });
 
   await t.step('start-attempt: started, then already started', async () => {
@@ -214,12 +221,26 @@ Deno.test('daily functions end to end', async (t) => {
     assertEquals((await serviceRows('run_logs', a.id)).map((row) => row.log), [driven.text]);
   });
 
-  await t.step('the player reads its run but no log', async () => {
-    const runs = await rest(`runs?select=day,ticks,nickname&user_id=eq.${a.id}`, PUBLISHABLE_KEY, a.token);
-    assertEquals(runs, { status: 200, json: [{ day, ticks: driven.ticks, nickname: 'e2e racer' }] });
-    const logs = await rest('run_logs?select=log', PUBLISHABLE_KEY, a.token);
-    assert(logs.status === 401 || logs.status === 403, `run_logs answered ${logs.status}`);
-    assertEquals((logs.json as { code?: string }).code, '42501');
+  await t.step('the player sees its run only on the board: no row of runs or run_logs, no other attempt', async () => {
+    const board = parseDailyResults((await dailyResults(day, as(a))).json);
+    assertEquals([board?.own?.ticks, board?.top.find((row) => row.own)?.nickname], [driven.ticks, 'e2e racer']);
+    for (
+      const path of [
+        'runs?select=*',
+        `runs?select=*&day=eq.${day}`,
+        `runs?select=day,ticks,nickname&user_id=eq.${a.id}`,
+        'attempts?select=*,runs(*)',
+        'run_logs?select=*',
+        `run_logs?select=log&user_id=eq.${a.id}`,
+      ]
+    ) {
+      const { status, json } = await rest(path, PUBLISHABLE_KEY, a.token);
+      assertEquals([status, (json as { code?: string }).code], [403, '42501'], path);
+    }
+    assertEquals((await call('start-attempt', { day }, as(d))).json, { status: 'started' });
+    const attempts = await rest('attempts?select=user_id,day', PUBLISHABLE_KEY, a.token);
+    assertEquals(attempts, { status: 200, json: [{ user_id: a.id, day }] });
+    assertEquals(await rest(`attempts?select=day&user_id=eq.${d.id}`, PUBLISHABLE_KEY, a.token), { status: 200, json: [] });
   });
 
   await t.step('a second submit gives the stored run without a replay', async () => {
@@ -229,9 +250,12 @@ Deno.test('daily functions end to end', async (t) => {
   });
 
   await t.step("another player's token can't submit for the first", async () => {
-    const { status, json } = await call('submit-run', run(driven.text, { user_id: a.id, userId: a.id }), as(b));
-    assertEquals([status, json], [409, { error: 'noAttempt' }]);
+    // a's run is stored: answered for a, this would be alreadyStored
+    const cut = encodeLogText(driven.log.slice(0, driven.log.length - 60));
+    const { status, json } = await call('submit-run', run(cut, { user_id: a.id, userId: a.id }), as(b));
+    assertEquals([status, json], [422, { error: 'logEnded' }]);
     assertEquals(await serviceRows('runs', b.id), []);
+    assertEquals(await serviceRows('attempts', b.id), []);
     assertEquals((await serviceRows('runs', a.id))[0].ticks, driven.ticks);
   });
 
@@ -277,6 +301,41 @@ Deno.test('daily functions end to end', async (t) => {
     assertEquals(runs[0].nickname, replies[0].json.status === 'stored' ? 'first' : 'second');
     assertEquals((await serviceRows('run_logs', c.id)).map((row) => row.log), [driven.text]);
   });
+  await t.step('a run from an identity that never started: stored, the attempt made, on its board', async () => {
+    const { status, json } = await call('submit-run', run(driven.text, { nickname: 'late racer' }), as(e));
+    assertEquals([status, json], [200, { status: 'stored', ticks: driven.ticks }]);
+    assertEquals((await serviceRows('attempts', e.id)).map((row) => row.day), [day]);
+    assertEquals((await serviceRows('runs', e.id)).map((row) => [row.ticks, row.nickname]), [[driven.ticks, 'late racer']]);
+    assertEquals((await serviceRows('run_logs', e.id)).map((row) => row.log), [driven.text]);
+    const board = parseDailyResults((await dailyResults(day, as(e))).json);
+    assertEquals(board?.own?.ticks, driven.ticks);
+    assertEquals((await call('start-attempt', { day }, as(e))).json, { status: 'alreadyStarted' });
+  });
+
+  await t.step('two submits without an attempt racing leave one attempt, one run, one log', async () => {
+    const replies = await Promise.all([
+      call('submit-run', run(driven.text, { nickname: 'first' }), as(f)),
+      call('submit-run', run(driven.text, { nickname: 'second' }), as(f)),
+    ]);
+    assertEquals(replies.map(({ status, json }) => [status, json.ticks]), [[200, driven.ticks], [200, driven.ticks]]);
+    assertEquals(replies.map(({ json }) => json.status).sort(), ['alreadyStored', 'stored']);
+    assertEquals((await serviceRows('attempts', f.id)).length, 1);
+    assertEquals((await serviceRows('runs', f.id)).length, 1);
+    assertEquals((await serviceRows('run_logs', f.id)).map((row) => row.log), [driven.text]);
+  });
+
+  await t.step('a submit and a start-attempt racing', async () => {
+    const [started, submitted] = await Promise.all([
+      call('start-attempt', { day }, as(g)),
+      call('submit-run', run(driven.text), as(g)),
+    ]);
+    assertEquals(started.status, 200);
+    assert(['started', 'alreadyStarted'].includes(started.json.status as string), JSON.stringify(started.json));
+    assertEquals([submitted.status, submitted.json], [200, { status: 'stored', ticks: driven.ticks }]);
+    assertEquals((await serviceRows('attempts', g.id)).length, 1);
+    assertEquals((await serviceRows('runs', g.id)).length, 1);
+  });
+
   await t.step('daily_results: refused without a sign-in, null without an attempt', async () => {
     const refused: Record<string, string>[] = [
       {},
@@ -296,8 +355,8 @@ Deno.test('daily functions end to end', async (t) => {
     const { status, json } = await rest(`runs?day=eq.${day}&select=user_id,ticks,nickname,created_at`, SERVICE_KEY);
     assertEquals(status, 200);
     const runs = json as RunRow[];
-    assert(runs.length >= 2, 'a and c stored runs today');
-    for (const player of [a, b]) {
+    assert(runs.length >= 5, 'a, c, e, f and g stored runs today');
+    for (const player of [a, b, e]) {
       const answer = await dailyResults(day, as(player));
       assertEquals(answer, { status: 200, json: expectedResults(runs, player.id) });
       assertEquals(parseDailyResults(answer.json), answer.json);

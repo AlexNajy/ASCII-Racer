@@ -9,7 +9,8 @@ import { NICKNAME_MAX, validNickname } from './nickname.ts';
 export type LobbyRole = 'host' | 'guest';
 
 // What a member tracks. `joined` orders the members (lobbyOrder); `settings` is the host's serialiseLobbySettings
-// text, absent for guests.
+// text, absent for guests; `seating` (the host's, constant): its beats list the guests it seats (seatList), absent
+// from hosts before it existed.
 export interface LobbyPresence {
   peer: string;
   role: LobbyRole;
@@ -19,6 +20,7 @@ export interface LobbyPresence {
   version: number; // lobbyVersionKey(): the simulation and lobby versions in one number
   joined: number;
   settings?: string;
+  seating?: true;
 }
 
 export interface LobbyMember extends LobbyPresence {
@@ -53,17 +55,31 @@ function wholeNumber(value: unknown, min: number, max: number): value is number 
 export function parseLobbyMember(json: unknown): LobbyMember | null {
   if (typeof json !== 'object' || json === null || Array.isArray(json)) return null;
   const fields = json as Record<string, unknown>;
-  const { peer, role, nickname, shape, color, version, joined, settings } = fields;
+  const { peer, role, nickname, shape, color, version, joined, settings, seating } = fields;
   if (!validPeerId(peer) || (role !== 'host' && role !== 'guest')) return null;
   if (typeof nickname !== 'string' || nickname.length > NICKNAME_MAX || !validNickname(nickname)) return null;
   const carShape = CAR_SHAPES.find((name) => name === shape);
   if (!carShape || typeof color !== 'string' || !CAR_COLORS.some(({ id }) => id === color)) return null;
   if (!wholeNumber(version, 1, Number.MAX_SAFE_INTEGER) || !wholeNumber(joined, 0, MAX_JOINED)) return null;
   const member = { peer, role: role as LobbyRole, nickname, shape: carShape, color, version, joined };
-  if (role === 'guest') return settings === undefined ? { ...member, parsedSettings: null } : null;
-  if (typeof settings !== 'string' || settings.length > MAX_SETTINGS_TEXT) return null;
+  if (role === 'guest') return settings === undefined && seating === undefined ? { ...member, parsedSettings: null } : null;
+  if (typeof settings !== 'string' || settings.length > MAX_SETTINGS_TEXT || (seating !== undefined && seating !== true)) return null;
   const parsedSettings = parseLobbySettings(settings);
-  return parsedSettings ? { ...member, settings, parsedSettings } : null;
+  if (!parsedSettings) return null;
+  return seating ? { ...member, settings, seating, parsedSettings } : { ...member, settings, parsedSettings };
+}
+
+// The seats in a host's beat: the peer ids of the guests it shows, one after another, at most MAX_PLAYERS - 1, none
+// twice; or null.
+export function seatList(seats: unknown): string[] | null {
+  if (typeof seats !== 'string' || seats.length > (MAX_PLAYERS - 1) * PEER_ID_LENGTH || seats.length % PEER_ID_LENGTH !== 0) return null;
+  const list: string[] = [];
+  for (let at = 0; at < seats.length; at += PEER_ID_LENGTH) {
+    const peer = seats.slice(at, at + PEER_ID_LENGTH);
+    if (!validPeerId(peer) || list.includes(peer)) return null;
+    list.push(peer);
+  }
+  return list;
 }
 
 // Presence payloads bigger than this are ignored before anything else reads them: our metas are flat and small.
@@ -94,7 +110,8 @@ export function sameMember(a: LobbyPresence, b: LobbyPresence): boolean {
     a.color === b.color &&
     a.version === b.version &&
     a.joined === b.joined &&
-    a.settings === b.settings
+    a.settings === b.settings &&
+    a.seating === b.seating
   );
 }
 

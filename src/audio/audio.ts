@@ -89,6 +89,7 @@ export interface ContextLike {
   readonly destination: NodeLike;
   readonly listener: ListenerLike;
   resume(): Promise<void>;
+  close(): Promise<void>;
   createGain(): GainLike;
   createDynamicsCompressor(): CompressorLike;
   createAnalyser(): AnalyserLike;
@@ -137,6 +138,17 @@ export function noiseBuffer(context: ContextLike, seconds: number, seed: number)
   return buffer;
 }
 
+// One noise buffer per context and seed, for voices that all play the same noise (a copy per voice cost 12 ms for seven).
+const sharedNoises = new WeakMap<ContextLike, Map<string, BufferLike>>();
+export function sharedNoise(context: ContextLike, seconds: number, seed: number): BufferLike {
+  let noises = sharedNoises.get(context);
+  if (!noises) sharedNoises.set(context, (noises = new Map()));
+  const key = `${seconds}:${seed}`;
+  let buffer = noises.get(key);
+  if (!buffer) noises.set(key, (buffer = noiseBuffer(context, seconds, seed)));
+  return buffer;
+}
+
 function decibels(amplitude: number): number {
   return amplitude > 0 ? Math.max(FLOOR_DB, 20 * Math.log10(amplitude)) : FLOOR_DB;
 }
@@ -161,6 +173,8 @@ export interface Audio {
   blip(): void;
   // While the tab is hidden the frame loop stops, so continuous sounds would hold their last note: the master fades out.
   setHidden(hidden: boolean): void;
+  // For good, on a page that can't draw any more: the context closes and no gesture starts it again.
+  stop(): void;
   stats(): AudioStats;
   // The analyser's last window, for headless checks (audio=debug); null before a context exists.
   waveform(): { sampleRate: number; samples: number[] } | null;
@@ -273,6 +287,10 @@ export function createAudio(makeContext: (() => ContextLike) | null, tuning: Aud
       if (next === hidden) return;
       hidden = next;
       if (ctx && master) master.gain.setTargetAtTime(targetGain(), ctx.currentTime, HIDE_SECONDS);
+    },
+    stop() {
+      failed = true;
+      ctx?.close().catch(() => {});
     },
     waveform() {
       if (!ctx || !analyser) return null;

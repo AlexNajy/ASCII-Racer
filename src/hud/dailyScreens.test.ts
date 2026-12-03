@@ -133,6 +133,32 @@ describe('pre-race screen', () => {
     }
   });
 
+  // The compact panel keeps the size it had before the warning was added: 36 x 7 with the one-line titles, so the
+  // screen draws from 38 columns and 9 rows, as before; wherever it draws it says both things.
+  it('draws from 38 columns and 9 rows and says that the try is used and that leaving counts as did not finish', () => {
+    const found: string[] = [];
+    const minimap = createMinimap(city);
+    const check = (columns: number, rows: number) => {
+      const grid = new TextGrid(columns, rows);
+      drawPreRaceScreen(grid, { day: DAY, route, minimap, tick: 0 });
+      const all = text(grid);
+      const drawn = all.trim() !== '';
+      if (drawn !== (columns >= 38 && rows >= 9)) found.push(`${columns} x ${rows}: drawn ${drawn}`);
+      if (drawn && !(all.includes('enter: start') && all.includes('countdown starts') && all.includes('did not finish'))) found.push(`${columns} x ${rows}: panel incomplete`);
+    };
+    for (let columns = 30; columns <= 60; columns++) for (let rows = 5; rows <= 24; rows++) check(columns, rows);
+    for (let columns = 61; columns <= 220; columns += 7) for (let rows = 5; rows <= 90; rows += 5) check(columns, rows);
+    for (const [width, height] of [[640, 400], [800, 500], [800, 600], [1024, 640], [1280, 720], [1366, 768], [1440, 900]]) {
+      for (let glyph = 4; glyph <= 16; glyph++) check(Math.floor(width / glyph), Math.floor(height / Math.round(glyph * 1.75)));
+    }
+    expect(found).toEqual([]);
+    for (const columns of [38, 39]) {
+      const grid = new TextGrid(columns, 9);
+      drawPreRaceScreen(grid, { day: DAY, route, minimap, tick: 0 });
+      expect(text(grid), `${columns}`).toContain('leaving = did not finish');
+    }
+  });
+
   it('writes a negative day', () => {
     const grid = new TextGrid(...SHOT_GRID);
     expect(() => drawPreRaceScreen(grid, { day: -12, route, minimap: createMinimap(city), tick: 0 })).not.toThrow();

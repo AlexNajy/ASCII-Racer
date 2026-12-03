@@ -136,8 +136,12 @@ function pace(): Promise<{ fps: number; rtt: number[] }> {
     requestAnimationFrame(frame);
   });
 }
+// Enter acts only on a screen a frame has drawn, so it waits for one.
 const press = async (page: Page, ...keys: string[]) => {
-  for (const key of keys) await page.keyboard.press(key);
+  for (const key of keys) {
+    if (key === 'Enter') await until(page, 'the screen drawn', () => (window as any).lobbyDebug().screenDrawn);
+    await page.keyboard.press(key);
+  }
 };
 const everyone = (what: string, condition: (arg: any) => unknown, arg?: unknown, timeout = WAIT_MS) =>
   Promise.all(players.map(({ nickname, page }) => until(page, `${what} (${nickname})`, condition, arg, timeout)));

@@ -4,7 +4,7 @@ import { browserContextFactory, createAudio, installGestureStart, installVisibil
 import { ambienceHeard, createAmbience } from './audio/ambience.ts';
 import { createCarVoices, inferThrottle, listenerPose, voiceFrame, type CarVoiceFrame } from './audio/carVoices.ts';
 import { createEngine, engineHeard, engineSpeed } from './audio/engine.ts';
-import { createThuds } from './audio/impacts.ts';
+import { createThuds, hardestImpact } from './audio/impacts.ts';
 import { createRaceCues, createRaceSounds, cueShownEvent, observeRace, takeCue } from './audio/raceSounds.ts';
 import { createScreech } from './audio/tyres.ts';
 import { createAudioTuning } from './audio/tuning.ts';
@@ -46,7 +46,7 @@ import { shareLabel, shareText, type ShareFeedback } from './app/share.ts';
 import { browserBackend } from './app/dailyBackendBrowser.ts';
 import { lobbyTransport } from './app/lobbyChannelBrowser.ts';
 import { peerIdFrom } from './app/lobbyMember.ts';
-import { GUEST_ENDS, LobbySession, type GuestStatus, type LobbyStatus, type LobbyView } from './app/lobbySession.ts';
+import { GUEST_ENDS, LobbySession, lobbyNetHost, type GuestStatus, type LobbyStatus, type LobbyView } from './app/lobbySession.ts';
 import { joinLobbyKey, type JoinLobbyChange } from './app/joinLobbyMenu.ts';
 import { sampleCars, sampleLinks, sampleLobby, samplePeer } from './dev/sampleLobby.ts';
 import { sampleRace } from './dev/sampleRace.ts';
@@ -117,8 +117,10 @@ import { defaultLobbySettings, DEFAULT_LOBBY_CHOICES, lobbyCitySettings, LOBBY_B
 import { randomLobbyCode } from './game/lobbyCode.ts';
 import { cycleChoice, GARAGE_ROWS, garageClick, type GarageChange } from './app/garageMenu.ts';
 import { pointerCell } from './app/pointer.ts';
+import { deadReason, isOwnScriptError, showDeadPage, type DeadReason } from './app/deadPage.ts';
 import { DEFAULT_PLAYER_SETTINGS, loadSettings, saveSettings, serialiseSettings, type PlayerSettings } from './app/settings.ts';
 import { modifiedKeyOutcome, settingsClick, settingsKey, settingsKeyFromEvent, type SettingsChange } from './app/settingsMenu.ts';
+import { asksQuestion, drawnScreen, ENTER_CODES, screenDrawn } from './app/shownScreen.ts';
 import {
   isFullscreen,
   takeMouseMovement,
@@ -140,6 +142,7 @@ import { identity, multiply, normalize, perspective, rotationY, translation, typ
 import { viewMatrix, type Camera } from './render/camera.ts';
 import { flightPath, flightPose } from './render/menuFlight.ts';
 import { createGlyphAtlas } from './render/glyphs.ts';
+import { cellGrid } from './render/cellGrid.ts';
 import { createHudTexture, uploadHud } from './hud/hudTexture.ts';
 import { drawHud, END_RACE_QUESTION, GIVE_UP_QUESTION, giveUpShown, type Rect as HudRect } from './hud/hud.ts';
 import { routeGuidance } from './hud/guidance.ts';
@@ -190,7 +193,34 @@ import particleFragmentSource from './shaders/particle.frag.glsl?raw';
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const gl = canvas.getContext('webgl2', { antialias: false });
-if (!gl) throw new Error('WebGL2 not supported');
+// A page that can't draw shows its line and stops for good: no frames, no simulation, no input, no sound, no lobby.
+// A lost context is not restored. The console keeps the real error.
+let dead = false;
+let started = false; // the frame loop runs: a throw in it costs that frame only
+let stopGame = () => {};
+function die(reason: DeadReason) {
+  if (dead) return;
+  dead = true;
+  showDeadPage(reason);
+  try {
+    document.exitPointerLock?.();
+  } catch {
+    // The line is up either way.
+  }
+  stopGame();
+}
+window.addEventListener('error', (event) => {
+  if (!started && isOwnScriptError(event.filename, location.origin)) die(deadReason({ webgl2: !!gl, contextLost: gl?.isContextLost() ?? false }));
+});
+// First in the capture phase on window, so no handler of the game sees input on a dead page.
+for (const type of ['keydown', 'keyup', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'mousemove', 'wheel']) {
+  window.addEventListener(type, (event) => dead && event.stopImmediatePropagation(), { capture: true });
+}
+canvas.addEventListener('webglcontextlost', () => die('lost'));
+if (!gl) {
+  die('noWebGL2');
+  throw new Error('WebGL2 not supported');
+}
 
 const program = createProgram(gl, vertexSource, fragmentSource);
 const modelViewLocation = gl.getUniformLocation(program, 'u_modelView');
@@ -621,6 +651,7 @@ if (lobbyMeshDebug) {
       mesh: debug.state(),
       net: lobbyNetState(),
       drawn: drawnLobbyState(),
+      screenDrawn: onScreen(),
       // The single player car and race, for scripts that drive a daily or unlimited race through the keys.
       car: structuredClone(world.car),
       race: world.race && { phase: world.race.phase, startTick: world.race.startTick, nextGate: world.race.nextGate, finishTick: world.race.finishTick, gates: world.race.route.gates.length },
@@ -649,6 +680,23 @@ const audio = createAudio(urlParams.shot ? null : browserContextFactory(), audio
 audio.setLevels(playerSettings.volume, playerSettings.muted);
 if (!urlParams.shot) installGestureStart(window, audio);
 installVisibility(document, audio);
+// An impact kept for the next frame is dropped when the tab is hidden: it would thud on coming back.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) lobbyHardest = null;
+});
+stopGame = () => {
+  try {
+    audio.stop();
+  } catch {
+    // The lobby is left all the same.
+  }
+  try {
+    leaveLobby();
+  } catch {
+    // The page is dead either way.
+  }
+};
+if (dead) stopGame();
 const engine = createEngine(audio, audioTuning);
 const screech = createScreech(audio, audioTuning);
 const thuds = createThuds(audio, audioTuning);
@@ -750,8 +798,11 @@ const settings: DevSettings = {
   coverageDimming: 0.5,
 };
 
-const dpr = window.devicePixelRatio || 1;
-const CELL_ASPECT = 1.75;
+// Read again on every resize and whenever it changes (a zoom, a move to another screen); the canvas, cells, atlas,
+// text grid and mouse follow.
+let pixelRatio = window.devicePixelRatio || 1;
+// The largest side a texture (the atlas) or renderbuffer (the scene's samples) may have.
+const MAX_GPU_SIZE = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE) as number, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number);
 // The scene is drawn into `scene` with `supersample` × `supersample` samples per cell, then resolved into `cells`,
 // one pixel per cell, which the ASCII pass reads.
 const scene = createRenderTarget(gl);
@@ -767,28 +818,50 @@ const TEXT_ROW = GLYPH_RAMPS.length;
 const hud = new TextGrid();
 const hudTexture = createHudTexture(gl);
 
-function buildCells() {
-  cellWidth = Math.round(settings.cellWidth * dpr);
-  cellHeight = Math.round(settings.cellWidth * CELL_ASPECT * dpr);
-  gl!.deleteTexture(glyphAtlas);
-  glyphAtlas = createGlyphAtlas(gl!, ATLAS_ROWS, cellWidth, cellHeight);
-}
-
+// Sizes the canvas, cells, render targets and text grid; the atlas is rebuilt when the cell size changed.
 function resize() {
-  canvas.width = Math.floor(canvas.clientWidth * dpr);
-  canvas.height = Math.floor(canvas.clientHeight * dpr);
-  const columns = Math.ceil(canvas.width / cellWidth);
-  const rows = Math.ceil(canvas.height / cellHeight);
-  resizeRenderTarget(gl!, cells, columns, rows);
-  resizeRenderTarget(gl!, scene, columns * settings.supersample, rows * settings.supersample);
+  if (dead) return;
+  pixelRatio = window.devicePixelRatio || 1;
+  const grid = cellGrid({
+    cssWidth: canvas.clientWidth,
+    cssHeight: canvas.clientHeight,
+    pixelRatio,
+    glyphSize: settings.cellWidth,
+    supersample: settings.supersample,
+    atlasColumns: ATLAS_COLUMNS,
+    atlasRows: ATLAS_ROWS.length,
+    maxSize: MAX_GPU_SIZE,
+  });
+  canvas.width = grid.canvasWidth;
+  canvas.height = grid.canvasHeight;
+  if (!glyphAtlas || grid.cellWidth !== cellWidth || grid.cellHeight !== cellHeight) {
+    cellWidth = grid.cellWidth;
+    cellHeight = grid.cellHeight;
+    gl!.deleteTexture(glyphAtlas);
+    glyphAtlas = createGlyphAtlas(gl!, ATLAS_ROWS, cellWidth, cellHeight);
+  }
+  resizeRenderTarget(gl!, cells, grid.columns, grid.rows);
+  resizeRenderTarget(gl!, scene, grid.columns * settings.supersample, grid.rows * settings.supersample);
   // Only whole cells, so nothing written is cut off at the right or top edge.
-  hud.resize(Math.floor(canvas.width / cellWidth), Math.floor(canvas.height / cellHeight));
+  hud.resize(grid.textColumns, grid.textRows);
   if (urlParams.hud === 'test') drawTestCard(hud);
 }
 
-buildCells();
+// A move between screens of the same CSS size fires no resize: a query for the current ratio says when it changes.
+function watchPixelRatio() {
+  matchMedia(`(resolution: ${pixelRatio}dppx)`).addEventListener(
+    'change',
+    () => {
+      resize();
+      watchPixelRatio();
+    },
+    { once: true },
+  );
+}
+
 resize();
 window.addEventListener('resize', resize);
+watchPixelRatio();
 
 const background: Vec3 = [0, 0, 0];
 
@@ -1089,8 +1162,8 @@ function lobbyImpacts(lobby: LobbyWorld, ownSlot: number) {
     const car = lobby.state.cars[slot];
     if (!impact || !car) return;
     if (lobbyThrown && lobbyThrown.length < 1000) lobbyThrown.push({ slot, tick: lobby.state.tick - 1, speed: impact.speed });
-    crashDebris(impact, car, slot === ownSlot ? MAX_PARTICLES : OTHER_CARS_PARTICLE_LIMIT);
-    if (slot === ownSlot && (!lobbyHardest || impact.speed > lobbyHardest.speed)) lobbyHardest = impact;
+    if (!document.hidden) crashDebris(impact, car, slot === ownSlot ? MAX_PARTICLES : OTHER_CARS_PARTICLE_LIMIT);
+    if (slot === ownSlot) lobbyHardest = hardestImpact(lobbyHardest, impact, document.hidden);
   });
 }
 // What is drawn of the lobby: the running simulation's world, or a held shot's.
@@ -1132,7 +1205,7 @@ function lobbyInput(): number {
 }
 function startLobbyNet(state: Extract<GameState, { kind: 'lobby' }>) {
   stopLobbyNet();
-  const host = state.role === 'host' ? lobbyPeer : lobbySession?.view().members.find((member) => member.role === 'host')?.peer;
+  const host = lobbyNetHost(state.role, lobbyPeer, lobbySession?.view() ?? null);
   if (!host) return;
   lobbyLink = new LobbyLink({
     role: state.role,
@@ -1250,7 +1323,6 @@ const devMenu = createDevMenu(
   skySettings,
   SCATTER_SETTINGS,
   (setting) => {
-    if (setting === 'cellWidth') buildCells();
     if (setting === 'cellWidth' || setting === 'supersample') resize();
     if (setting === 'cellWidth') storePlayerSettings(shownPlayerSettings());
   },
@@ -1315,7 +1387,7 @@ function drawnLobbyState() {
     race: drawnRace.race && { phase: drawnRace.race.phase, startTick: drawnRace.race.startTick, nextGate: drawnRace.race.nextGate, finishTick: drawnRace.race.finishTick, gates: drawnRace.race.route.gates.length },
     line: drawnRace.line,
     board: drawnRace.board && drawnRace.board.map((row) => ({ ...row })),
-    question: giveUpOnScreen,
+    question: asksQuestion(gameState) && onScreen(),
   };
 }
 const CAMERA_RADIUS = 0.5;
@@ -1413,7 +1485,7 @@ function enter(state: GameState): GameState {
     return startDaily(state, dailyRecord, today, dailyCityBuilt);
   }
   if (!opensDaily(state, today)) {
-    const next = pressEnter(state, giveUpOnScreen);
+    const next = pressEnter(state);
     if (next.kind === 'joinLobby' && state.kind === 'menu' && !lobbyChannels) return joinLobbyAt('', 'unavailable');
     return next.kind === 'createLobby' && state.kind === 'menu' ? { ...next, draft: { ...lobbyDraft } } : next;
   }
@@ -1450,7 +1522,7 @@ trackKeyPress('ArrowDown', () => moveMenuSelection(1));
 trackKeyPress('KeyS', () => moveMenuSelection(1));
 function cellUnder(event: MouseEvent) {
   return pointerCell(event.offsetX, event.offsetY, {
-    pixelRatio: dpr,
+    pixelRatio,
     cellWidth,
     cellHeight,
     canvasHeight: canvas.height,
@@ -1501,7 +1573,7 @@ canvas.addEventListener('mousemove', (event) => {
 // pointer; elsewhere it captures it.
 trackMouse(canvas, (event) => {
   if (!listShown()) return !hasList(gameState);
-  if (gameState.kind === 'joinLobby') return false;
+  if (gameState.kind === 'joinLobby' || !onScreen()) return false;
   if (gameState.kind === 'settings') {
     const setting = settingUnder(event);
     if (setting) applySettingsChange(settingsClick(gameState, shownPlayerSettings(), setting.index, setting.offset));
@@ -1526,8 +1598,8 @@ trackMouse(canvas, (event) => {
   }
   return false;
 });
-trackKeyPress('Enter', () => {
-  if (devMenu.isOpen()) return;
+trackKeyPress(ENTER_CODES, () => {
+  if (devMenu.isOpen() || !onScreen()) return;
   if (gameState.kind === 'lobby') pressLobbyKey('enter');
   else changeState(enter(gameState));
 });
@@ -1537,8 +1609,11 @@ function canAskGiveUp(texts = GIVE_UP_QUESTION): boolean {
   const textShown = settings.renderMode === RenderMode.Glyphs || settings.renderMode === RenderMode.CrtGlyphs;
   return settings.movement === Movement.Car && textShown && urlParams.hud !== 'test' && giveUpShown(hud.columns, hud.rows, texts);
 }
-// Set by the last frame drawn: Enter gives up (or ends the lobby race) only once the question has been on screen.
-let giveUpOnScreen = false;
+// The screen the last frame drew: Enter and a click act only on a screen drawn, a question only once it was drawn.
+let shownScreen: string | null = null;
+function onScreen(): boolean {
+  return screenDrawn(gameState, shownScreen);
+}
 trackKeyPress('Escape', () => {
   if (devMenu.isOpen()) return;
   if (gameState.kind === 'lobby') pressLobbyKey('escape');
@@ -1550,7 +1625,7 @@ trackKeyPress('KeyL', () => {
 // The lobby's own keys: the host starts and ends races and opens its settings; a refused start or end says so.
 function pressLobbyKey(key: LobbyKey) {
   if (gameState.kind !== 'lobby') return;
-  const { state, start, end } = lobbyKey(gameState, key, { racing: lobbyRacing(), canAsk: canAskGiveUp(END_RACE_QUESTION), onScreen: giveUpOnScreen, now: performance.now() });
+  const { state, start, end } = lobbyKey(gameState, key, { racing: lobbyRacing(), canAsk: canAskGiveUp(END_RACE_QUESTION), onScreen: onScreen(), now: performance.now() });
   if ((start || end) && lobbyLink) raceRefused = (start ? lobbyLink.startRace() : lobbyLink.endRace()) ? null : { end, at: performance.now() };
   changeState(state);
 }
@@ -1589,7 +1664,6 @@ function applySettingsChange({ screen, settings: next, toggleFullscreen: fullscr
   if (fullscreen) toggleFullscreen(document.body);
   if (next.cellWidth !== settings.cellWidth) {
     settings.cellWidth = next.cellWidth;
-    buildCells();
     resize();
     devMenu.refresh('cellWidth');
   }
@@ -1700,7 +1774,7 @@ window.addEventListener(
     if (!editing && !key) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (!key || (event.repeat && (key === 'enter' || key === 'escape'))) return;
+    if (!key || (event.repeat && (key === 'enter' || key === 'escape')) || (key === 'enter' && !onScreen())) return;
     if (gameState.kind === 'joinLobby') applyJoinLobbyChange(joinLobbyKey(gameState, key));
     else if (createScreen) applyCreateLobbyChange(createLobbyKey(createScreen, key));
     else if (gameState.kind === 'settings') applySettingsChange(settingsKey(gameState, shownPlayerSettings(), key));
@@ -1753,6 +1827,7 @@ if (probe) {
       take: () => probe.take(),
       state: () => ({
         kind: gameState.kind,
+        screenDrawn: onScreen(),
         phase: shownRace()?.phase ?? null,
         speed: Math.hypot(world.car.velocityX, world.car.velocityZ),
         particles: particles.list.length,
@@ -1770,6 +1845,7 @@ const NEAR_PLANE = 0.5;
 let previousTimeMs = performance.now();
 
 function frame(timeMs: number) {
+  if (dead) return;
   probe?.begin();
   drawFrame(timeMs);
   probe?.end();
@@ -1827,8 +1903,8 @@ function drawFrame(timeMs: number) {
       setTimeout(() => checkReplay(finished, car));
     }
     if (impact) {
-      crashDebris(impact);
-      if (!frameImpact.hardest || impact.speed > frameImpact.hardest.speed) frameImpact.hardest = impact;
+      if (!document.hidden) crashDebris(impact);
+      frameImpact.hardest = hardestImpact(frameImpact.hardest, impact, document.hidden);
       if (urlParams.audioDebug && impactLog.length < 1000) impactLog.push(impact.speed);
     }
     driftParticles();
@@ -1913,7 +1989,7 @@ function drawFrame(timeMs: number) {
   carVoices.update(carVoiceFrames, listenerPose(camera), lobby ? lobby.world.carSettings.topSpeed : 0, engineHeard(gameState, world.race !== null));
   probe?.lap('audio');
 
-  giveUpOnScreen = false;
+  let questionShown = false;
   // The HUD's panels this frame, which the other players' names keep clear of; null when no names are drawn.
   let hudRects: HudRect[] | null = null;
   if (gameState.kind === 'dailyResults') resultsBoard?.show(gameState.day);
@@ -1978,9 +2054,10 @@ function drawFrame(timeMs: number) {
         board: board ? { rows: board, hint: hosting ? BOARD_HOST_HINT : BOARD_GUEST_HINT } : null,
         question,
       }, hudRects);
-      giveUpOnScreen = questionDrawn && canAskGiveUp(gameState.kind === 'lobby' ? END_RACE_QUESTION : GIVE_UP_QUESTION);
+      questionShown = questionDrawn && canAskGiveUp(gameState.kind === 'lobby' ? END_RACE_QUESTION : GIVE_UP_QUESTION);
     }
   }
+  shownScreen = drawnScreen(gameState, questionShown);
   if (gameState.kind === 'loading' && !holdLoading && !loadPending) {
     loadPending = true;
     setTimeout(finishLoading);
@@ -2115,4 +2192,5 @@ function drawFrame(timeMs: number) {
   asciiPasses(view, world.tick, crtImage);
   probe?.lap('ascii');
 }
+started = true;
 requestAnimationFrame(frame);

@@ -54,7 +54,7 @@ insert into public.runs (user_id, day, ticks, nickname, simulation_version)
 select has_function('public', 'daily_results', array['integer']);
 select is(
   (select prosecdef from pg_proc where oid = 'public.daily_results(integer)'::regprocedure),
-  false, 'daily_results runs as its caller'
+  true, 'daily_results runs as its owner: no browser role reads runs'
 );
 select is(
   (select proconfig from pg_proc where oid = 'public.daily_results(integer)'::regprocedure),

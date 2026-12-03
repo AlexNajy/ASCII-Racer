@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { encodeLogText } from '../game/inputLog.ts';
+import { encodeLogText, MAX_RUN_TICKS } from '../game/inputLog.ts';
 import { SIMULATION_VERSION } from '../game/version.ts';
 import {
   attemptDone,
   backendConfig,
   createDailyBackend,
+  fetchBoard,
   DailyBackend,
   ResultsBoard,
   RESULTS_REFRESH_MS,
@@ -12,11 +13,20 @@ import {
   runNickname,
   submitOutcome,
   withDeadline,
+  type BoardReply,
   type DailyBackendDeps,
   type FunctionName,
   type Reply,
 } from './dailyBackend.ts';
-import { didNotFinishRecord, finishedRecord, mergeForStore, startedRecord, type DailyRecord } from './dailyRecord.ts';
+import {
+  didNotFinishRecord,
+  finishedRecord,
+  mergeForStore,
+  parseDailyRecord,
+  serialiseDailyRecord,
+  startedRecord,
+  type DailyRecord,
+} from './dailyRecord.ts';
 
 const DAY = 330;
 const LOG = encodeLogText(new Uint8Array([4, 4, 4, 5, 5, 1]));
@@ -142,7 +152,7 @@ describe("the server's answers", () => {
       [ok({ status: 'alreadyStored', ticks: 9 }), stored(9)],
       [refused(409, 'versionMismatch', { version: 2 }), final('versionMismatch')],
       [refused(409, 'tooLate'), final('tooLate')],
-      [refused(409, 'noAttempt'), final('noAttempt')],
+      [refused(409, 'noAttempt'), { retry: 'noAttempt' }], // an older server's: the new one takes the run
       [refused(409, 'dayNotOpen'), { retry: 'dayNotOpen' }],
       [refused(422, 'invalidNickname'), final('invalidNickname')],
       [refused(422, 'badLog', { fault: 'truncated' }), final('badLog')],
@@ -156,15 +166,37 @@ describe("the server's answers", () => {
       [{ status: 502, body: null }, { retry: 'status 502' }],
       [ok({ status: 'stored' }), { retry: 'bad answer' }],
       [ok({ status: 'stored', ticks: -1 }), { retry: 'bad answer' }],
+      [ok({ status: 'stored', ticks: 1 }), stored(1)],
+      [ok({ status: 'stored', ticks: MAX_RUN_TICKS }), stored(MAX_RUN_TICKS)],
+      [ok({ status: 'alreadyStored', ticks: MAX_RUN_TICKS + 1 }), { retry: 'bad answer' }],
       [ok({}), { retry: 'status 200' }],
       [refused(500, 'tooLate'), { retry: 'tooLate' }],
     ];
     for (const [reply, outcome] of cases) expect(submitOutcome(reply), JSON.stringify(reply)).toEqual(outcome);
   });
 
+  it('takes only a time the timer can show from a stored answer', () => {
+    for (const ticks of [0, -1, 1.5, MAX_RUN_TICKS + 1, 1e300, Number.NaN, Infinity, '600', null, undefined]) {
+      for (const status of ['stored', 'alreadyStored']) {
+        expect(submitOutcome(ok({ status, ticks })), `${status} ${String(ticks)}`).toEqual({ retry: 'bad answer' });
+      }
+    }
+  });
+
+  it('tries a stored answer outside the timer again, and keeps the next good one', async () => {
+    const h = harness({ answers: { 'submit-run': [ok({ status: 'stored', ticks: 1e300 }), STORED] } });
+    h.backend.open();
+    await settle();
+    expect(h.record()?.sent).toBeNull();
+    expect(h.backend.status(h.record(), DAY)).toBe('sending');
+    expect(await h.tick()).toBe(RETRY_DELAYS_MS[0]);
+    expect(h.record()?.sent).toEqual({ status: 'stored', ticks: 6 });
+  });
+
   it('counts start-attempt as done unless no answer it can act on came back', () => {
     expect(attemptDone(ok({ status: 'started' }))).toBe(true);
     expect(attemptDone(ok({ status: 'alreadyStarted' }))).toBe(true);
+    for (const body of [null, {}, { status: 'stored' }, { status: 1 }, 'started']) expect(attemptDone({ status: 200, body })).toBe(false);
     expect(attemptDone(refused(409, 'dayOver'))).toBe(true);
     expect(attemptDone(refused(409, 'dayNotOpen'))).toBe(false); // this clock ahead of the server's: not yet
     expect(attemptDone(refused(400, 'malformed'))).toBe(true);
@@ -228,11 +260,29 @@ describe('sending the daily run', () => {
     await settle();
     expect(h.names()).toEqual(['start-attempt', 'submit-run']);
     expect(h.record()?.sent?.status).toBe('stored');
-    const late = harness({ answers: { 'start-attempt': [refused(409, 'dayOver')], 'submit-run': [refused(409, 'noAttempt')] } });
+    // An older server's noAttempt is no longer final: tried again, and kept once the server takes it.
+    const late = harness({ answers: { 'start-attempt': [refused(409, 'dayOver')], 'submit-run': [refused(409, 'noAttempt'), STORED] } });
     late.backend.open();
     await settle();
-    expect(late.record()?.sent).toEqual({ status: 'refused', reason: 'noAttempt' });
-    expect(late.timers).toHaveLength(0);
+    expect(late.record()?.sent).toBeNull();
+    expect(late.timers).toHaveLength(1);
+    expect(await late.tick()).toBe(RETRY_DELAYS_MS[0]);
+    expect(late.names()).toEqual(['start-attempt', 'submit-run', 'submit-run']);
+    expect(late.record()?.sent).toEqual({ status: 'stored', ticks: 6 });
+  });
+
+  it("sends a run an older page kept as refused for noAttempt again, while the server still takes it", async () => {
+    const kept = parseDailyRecord(serialiseDailyRecord({ ...FINISHED, sent: { status: 'refused', reason: 'noAttempt' } }));
+    const h = harness({ record: kept, answers: { 'start-attempt': [refused(409, 'dayOver')] } });
+    h.backend.open();
+    await settle();
+    expect(h.names()).toEqual(['start-attempt', 'submit-run']);
+    expect(h.record()?.sent).toEqual({ status: 'stored', ticks: 6 });
+    const over = harness({ record: kept, answers: { 'start-attempt': [refused(409, 'dayOver')], 'submit-run': [refused(409, 'tooLate')] } });
+    over.backend.open();
+    await settle();
+    expect(over.record()?.sent).toEqual({ status: 'refused', reason: 'tooLate' });
+    expect(over.timers).toHaveLength(0);
   });
 
   it('refreshes the session once when the server says unauthorized', async () => {
@@ -663,5 +713,67 @@ describe("the results screen's board", () => {
   it('fetches nothing without a backend or on a load that keeps the try in memory', () => {
     expect(backendConfig({}, true)).toBeNull();
     expect(backendConfig(ENV, false)).toBeNull();
+  });
+});
+
+describe("the board's request", () => {
+  const BOARD = answer(30, 4100);
+  const UNAUTHORIZED: BoardReply = { status: 401, data: null, error: { code: 'PGRST303', message: 'JWT expired' } };
+  const GOOD: BoardReply = { status: 200, data: BOARD, error: null };
+
+  function boardCall(replies: BoardReply[], options: { token?: string | null; fresh?: string | null } = {}) {
+    let calls = 0;
+    let refreshes = 0;
+    const auth = {
+      token: async () => (options.token === undefined ? 'token-1' : options.token),
+      refresh: async () => {
+        refreshes++;
+        return options.fresh === undefined ? 'fresh-1' : options.fresh;
+      },
+    };
+    const board = fetchBoard(auth, async () => replies[Math.min(calls++, replies.length - 1)]);
+    return { board, calls: () => calls, refreshes: () => refreshes };
+  }
+
+  it('gives the board when the first call answers', async () => {
+    const h = boardCall([GOOD]);
+    expect(await h.board).toBe(BOARD);
+    expect([h.calls(), h.refreshes()]).toEqual([1, 0]);
+  });
+
+  it('renews the sign-in once on a 401 and asks again', async () => {
+    const h = boardCall([UNAUTHORIZED, GOOD]);
+    expect(await h.board).toBe(BOARD);
+    expect([h.calls(), h.refreshes()]).toEqual([2, 1]);
+  });
+
+  it('gives null after a second 401, without renewing again', async () => {
+    const h = boardCall([UNAUTHORIZED, UNAUTHORIZED, GOOD]);
+    expect(await h.board).toBeNull();
+    expect([h.calls(), h.refreshes()]).toEqual([2, 1]);
+  });
+
+  it('gives null without asking again when the renewal fails', async () => {
+    const h = boardCall([UNAUTHORIZED, GOOD], { fresh: null });
+    expect(await h.board).toBeNull();
+    expect([h.calls(), h.refreshes()]).toEqual([1, 1]);
+  });
+
+  it('renews nothing on any other failure', async () => {
+    for (const reply of [
+      { status: 500, data: null, error: { message: 'internal' } },
+      { status: 403, data: null, error: { code: '42501' } },
+      { status: 0, data: null, error: { message: 'Failed to fetch' } },
+    ]) {
+      const h = boardCall([reply, GOOD]);
+      expect(await h.board).toBeNull();
+      expect([h.calls(), h.refreshes()]).toEqual([1, 0]);
+    }
+  });
+
+  it('asks nothing without a sign-in', async () => {
+    const h = boardCall([GOOD], { token: null });
+    expect(await h.board).toBeNull();
+    expect(h.calls()).toBe(0);
   });
 });

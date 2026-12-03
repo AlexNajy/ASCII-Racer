@@ -87,6 +87,17 @@ export class TextGrid {
     for (let i = 0; i < text.length; i++) this.set(x + i, y, text.charCodeAt(i), color, background);
   }
 
+  // The cell back to nothing (code 0): the scene shows, as on a cleared grid.
+  erase(column: number, row: number): void {
+    const x = this.anchorColumn(column);
+    const y = this.anchorRow(row);
+    if (!this.inside(x, y)) return;
+    const i = (y * this.columns + x) * BYTES_PER_CELL;
+    if (this.data[i] === 0 && this.data[i + 1] === 0 && this.data[i + 2] === 0 && this.data[i + 3] === 0) return;
+    this.data.fill(0, i, i + BYTES_PER_CELL);
+    this.dirty = true;
+  }
+
   // A rectangle `width` × `height` from its top left cell, filled with one character.
   fill(column: number, row: number, width: number, height: number, char = ' ', color = WHITE, background = false): void {
     this.fillCells(this.anchorColumn(column), this.anchorRow(row), width, height, char.charCodeAt(0), color, background);

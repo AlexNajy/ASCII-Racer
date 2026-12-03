@@ -1,6 +1,5 @@
 import type { GameState } from '../app/gameState.ts';
-import { createRandom } from '../math/random.ts';
-import type { Audio, BufferSourceLike, ContextLike, FilterLike, GainLike, NodeLike, OscillatorLike } from './audio.ts';
+import { sharedNoise, type Audio, type BufferSourceLike, type ContextLike, type FilterLike, type GainLike, type NodeLike, type OscillatorLike } from './audio.ts';
 import type { AudioTuning, EngineTuning } from './tuning.ts';
 
 // The player's engine: a continuous synthesised note, no samples.
@@ -171,12 +170,6 @@ export function buildEngine(
     return node;
   };
 
-  const length = Math.round(context.sampleRate * NOISE_SECONDS);
-  const buffer = context.createBuffer(1, length, context.sampleRate);
-  const data = buffer.getChannelData(0);
-  const random = createRandom(NOISE_SEED);
-  for (let i = 0; i < length; i++) data[i] = random() * 2 - 1;
-
   const graph: EngineGraph = {
     saw: oscillator('sawtooth', tuning.idleHertz),
     square: oscillator('square', tuning.idleHertz),
@@ -196,7 +189,7 @@ export function buildEngine(
   graph.saw.detune.value = tuning.detuneCents + spread.cents;
   graph.square.detune.value = -tuning.detuneCents + spread.cents;
   graph.sub.detune.value = spread.cents;
-  graph.noise.buffer = buffer;
+  graph.noise.buffer = sharedNoise(context, NOISE_SECONDS, NOISE_SEED);
   graph.noise.loop = true;
 
   graph.saw.connect(graph.sawGain);

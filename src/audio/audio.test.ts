@@ -54,6 +54,22 @@ describe('start rule', () => {
     expect(context.resumes).toBe(1);
   });
 
+  it('stops for good: the context closes and no later start makes or resumes one', () => {
+    const { audio, context, made } = setup();
+    audio.start();
+    audio.stop();
+    expect(context.state).toBe('closed');
+    expect(audio.context()).toBeNull();
+    audio.start();
+    expect(context.resumes).toBe(0);
+    expect(made()).toBe(1);
+
+    const unstarted = setup();
+    unstarted.audio.stop();
+    unstarted.audio.start();
+    expect(unstarted.made()).toBe(0);
+  });
+
   it('runs silent without a context factory and when creating one throws', () => {
     const none = createAudio(null, createAudioTuning());
     none.start();

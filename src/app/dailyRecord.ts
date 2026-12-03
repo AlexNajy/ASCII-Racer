@@ -45,7 +45,8 @@ function sentOf(value: unknown): DailySent | null {
     const ticks = wholeNumber(fields.ticks, 1, MAX_RUN_TICKS);
     return ticks === null ? null : { status: 'stored', ticks };
   }
-  if (fields?.status === 'refused' && typeof fields.reason === 'string' && REASON.test(fields.reason)) {
+  // noAttempt was kept as final by older pages; the server now takes such a run, so it is sent again.
+  if (fields?.status === 'refused' && typeof fields.reason === 'string' && REASON.test(fields.reason) && fields.reason !== 'noAttempt') {
     return { status: 'refused', reason: fields.reason };
   }
   return null;

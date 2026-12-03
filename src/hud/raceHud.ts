@@ -49,9 +49,23 @@ const BANNER_BACKING_COLUMNS = 2; // solid cells around the banner's characters 
 const BANNER_BACKING_ROWS = 1;
 const BANNER_LINE_GAP = 1; // rows between the word and the time
 const FINISH_WORD = 'FINISH';
-const BANNER_CHARACTERS_HEIGHT = 5 * BANNER_SCALE;
-export const BANNER_WIDTH = blockWidth(TIMER_TEXT, BANNER_SCALE) + 2 * BANNER_BACKING_COLUMNS;
-export const BANNER_HEIGHT = 2 * BANNER_CHARACTERS_HEIGHT + BANNER_LINE_GAP + 2 * BANNER_BACKING_ROWS;
+const GO_WORD = 'GO';
+const MARKER_LEFT = '>>';
+const MARKER_RIGHT = '<<';
+const BLOCK_ROWS = 5;
+
+// A block letter form: `time` puts the final time under FINISH, `backingRows` the solid rows above and below.
+interface BlockStyle {
+  scale: number;
+  time: boolean;
+  backingRows: number;
+}
+function blockSize({ scale, time, backingRows }: BlockStyle, word: string): { width: number; height: number } {
+  const height = (time ? 2 * BLOCK_ROWS * scale + BANNER_LINE_GAP : BLOCK_ROWS * scale) + 2 * backingRows;
+  return { width: blockWidth(time ? TIMER_TEXT : word, scale) + 2 * BANNER_BACKING_COLUMNS, height };
+}
+const LARGE: BlockStyle = { scale: BANNER_SCALE, time: true, backingRows: BANNER_BACKING_ROWS };
+export const { width: BANNER_WIDTH, height: BANNER_HEIGHT } = blockSize(LARGE, FINISH_WORD);
 // The finish banner shows this long from the finish tick; after it only the frozen time in the timer stays.
 export const FINISH_SHOWN_TICKS = 5 * TICKS_PER_SECOND;
 
@@ -128,8 +142,14 @@ export function countText(passed: number, total: number): string {
   return `GATE ${String(passed).padStart(digits, ' ')}/${total}`;
 }
 
-export function drawTimer(grid: TextGrid, left: number, top: number, ticks: number, passed: number, total: number): void {
+// `banner`, when given, is the banner's last resort: its word, spaced out, in the timer's top frame line.
+export function drawTimer(grid: TextGrid, left: number, top: number, ticks: number, passed: number, total: number, banner: Banner = null): void {
   const cells = framed(TIMER_WIDTH, TIMER_HEIGHT);
+  const word = bannerWord(banner);
+  if (word) {
+    const label = ` ${spacedWord(word)} `;
+    stamp(cells, Math.floor((TIMER_WIDTH - label.length) / 2), 0, [label], bannerColor(banner));
+  }
   stamp(cells, 1 + PADDING, 1, blockRows(timerText(ticks)), TIMER_COLOR);
   const count = ` ${countText(passed, total)} `;
   stamp(cells, Math.floor((TIMER_WIDTH - count.length) / 2), TIMER_HEIGHT - 1, [count], COUNT_COLOR);
@@ -187,22 +207,58 @@ export function raceBanner(race: Race, tick: number): Banner {
   return shown === null ? null : { kind: 'countdown', shown };
 }
 
-// Big characters on a solid block reaching BANNER_BACKING_COLUMNS and _ROWS past them on every side, so the scene
-// doesn't touch the strokes; the rest of the banner's rectangle stays see-through.
-export function drawBanner(grid: TextGrid, left: number, top: number, banner: Banner): void {
-  const cells = blank(BANNER_WIDTH, BANNER_HEIGHT);
-  const centred = (rows: string[], y: number, color: number) =>
-    stamp(cells, Math.floor((BANNER_WIDTH - rows[0].length) / 2), BANNER_BACKING_ROWS + y, rows, color, false);
-  if (banner?.kind === 'countdown') {
-    const go = banner.shown === 0;
-    centred(blockRows(go ? 'GO' : String(banner.shown), BANNER_SCALE), 0, go ? GO_COLOR : COUNTDOWN_COLOR);
-  } else if (banner?.kind === 'finish') {
-    centred(blockRows(FINISH_WORD, BANNER_SCALE), 0, FINISH_WORD_COLOR);
-    centred(blockRows(timerText(banner.ticks), BANNER_SCALE), BANNER_CHARACTERS_HEIGHT + BANNER_LINE_GAP, FINISH_TIME_COLOR);
-  }
-  let minX = BANNER_WIDTH;
+// The forms of the banner from the largest, each centred under the timer: the block letters at twice the size with the
+// finish time (a fixed rectangle, written blank when there is nothing to show), the word alone at that size, at the
+// timer's size with the finish time, the word alone at that size on a solid backing, the same without the rows
+// above and below, and one line: spaced letters between markers, then the word between single markers (the word
+// alone was too small to catch the eye; the timer's frame reads better). `size` is the rectangle for what the banner
+// shows, null when the form is not for it.
+export interface BannerForm {
+  size: (banner: NonNullable<Banner>) => { width: number; height: number } | null;
+  draw: (grid: TextGrid, left: number, top: number, banner: Banner) => void;
+}
+
+const LINE_HEIGHT = 1 + 2 * BANNER_BACKING_ROWS;
+
+// What the banner says in one line: the number, GO, or FINISH.
+export function bannerWord(banner: Banner): string | null {
+  if (banner?.kind === 'countdown') return banner.shown === 0 ? GO_WORD : String(banner.shown);
+  return banner?.kind === 'finish' ? FINISH_WORD : null;
+}
+
+// The word with its letters spaced out between markers, which reads as a call rather than a label: `>>  G O  <<`.
+export function spacedWord(word: string): string {
+  return `${MARKER_LEFT}  ${[...word].join(' ')}  ${MARKER_RIGHT}`;
+}
+
+// The word between single markers, for where the spaced form has no room: `> FINISH <`.
+export function markedWord(word: string): string {
+  return `${MARKER_LEFT[0]} ${word} ${MARKER_RIGHT[0]}`;
+}
+
+function bannerColor(banner: Banner): number {
+  return banner?.kind === 'countdown' ? (banner.shown === 0 ? GO_COLOR : COUNTDOWN_COLOR) : FINISH_WORD_COLOR;
+}
+
+// Big characters on a solid block reaching BANNER_BACKING_COLUMNS and `backingRows` past them on every side, so the
+// scene doesn't touch the strokes; the rest of the banner's rectangle stays see-through.
+function drawBlockBanner(grid: TextGrid, left: number, top: number, banner: Banner, style: BlockStyle): void {
+  const word = bannerWord(banner);
+  const { width, height } = blockSize(style, word ?? FINISH_WORD);
+  const { scale, backingRows } = style;
+  const cells = blank(width, height);
+  const centred = (rows: string[], y: number, color: number) => stamp(cells, Math.floor((width - rows[0].length) / 2), backingRows + y, rows, color, false);
+  if (word) centred(blockRows(word, scale), 0, bannerColor(banner));
+  if (banner?.kind === 'finish' && style.time) centred(blockRows(timerText(banner.ticks), scale), BLOCK_ROWS * scale + BANNER_LINE_GAP, FINISH_TIME_COLOR);
+  backBox(cells, width, height, backingRows);
+  flush(grid, left, top, cells);
+}
+
+// Solid backing around whatever was stamped.
+function backBox(cells: Cells, width: number, height: number, backingRows: number): void {
+  let minX = width;
   let maxX = -1;
-  let minY = BANNER_HEIGHT;
+  let minY = height;
   let maxY = -1;
   cells.forEach((row, y) =>
     row.forEach((cell, x) => {
@@ -213,8 +269,42 @@ export function drawBanner(grid: TextGrid, left: number, top: number, banner: Ba
       maxY = Math.max(maxY, y);
     }),
   );
-  for (let y = Math.max(0, minY - BANNER_BACKING_ROWS); y <= Math.min(BANNER_HEIGHT - 1, maxY + BANNER_BACKING_ROWS); y++) {
-    for (let x = Math.max(0, minX - BANNER_BACKING_COLUMNS); x <= Math.min(BANNER_WIDTH - 1, maxX + BANNER_BACKING_COLUMNS); x++) cells[y][x].background = true;
+  for (let y = Math.max(0, minY - backingRows); y <= Math.min(height - 1, maxY + backingRows); y++) {
+    for (let x = Math.max(0, minX - BANNER_BACKING_COLUMNS); x <= Math.min(width - 1, maxX + BANNER_BACKING_COLUMNS); x++) cells[y][x].background = true;
   }
-  flush(grid, left, top, cells);
+}
+
+// One line of text on a solid backing a row above and below, `text` making the line of the word.
+function lineForm(text: (word: string) => string): BannerForm {
+  const size = (banner: NonNullable<Banner>) => ({ width: text(bannerWord(banner)!).length + 2 * BANNER_BACKING_COLUMNS, height: LINE_HEIGHT });
+  const draw = (grid: TextGrid, left: number, top: number, banner: Banner) => {
+    if (!banner) return;
+    const { width } = size(banner);
+    const cells = blank(width, LINE_HEIGHT);
+    const line = text(bannerWord(banner)!);
+    stamp(cells, BANNER_BACKING_COLUMNS, BANNER_BACKING_ROWS, [line], bannerColor(banner));
+    backBox(cells, width, LINE_HEIGHT, BANNER_BACKING_ROWS);
+    flush(grid, left, top, cells);
+  };
+  return { size, draw };
+}
+
+// `finishOnly`: a form whose room is for the final time, which the countdown leaves to the next form.
+const blockForm = (style: BlockStyle, finishOnly = false): BannerForm => ({
+  size: (banner) => (finishOnly && banner.kind !== 'finish' ? null : blockSize(style, bannerWord(banner)!)),
+  draw: (grid, left, top, banner) => drawBlockBanner(grid, left, top, banner, style),
+});
+
+export const BANNER_FORMS: readonly BannerForm[] = [
+  blockForm(LARGE),
+  blockForm({ scale: BANNER_SCALE, time: false, backingRows: BANNER_BACKING_ROWS }),
+  blockForm({ scale: 1, time: true, backingRows: BANNER_BACKING_ROWS }, true),
+  blockForm({ scale: 1, time: false, backingRows: BANNER_BACKING_ROWS }),
+  blockForm({ scale: 1, time: false, backingRows: 0 }),
+  lineForm(spacedWord),
+  lineForm(markedWord),
+];
+
+export function drawBanner(grid: TextGrid, left: number, top: number, banner: Banner): void {
+  drawBlockBanner(grid, left, top, banner, LARGE);
 }

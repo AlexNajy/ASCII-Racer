@@ -1,3 +1,4 @@
+import { MAX_RUN_TICKS } from '../game/inputLog.ts';
 import { SIMULATION_VERSION } from '../game/version.ts';
 import type { DailyRecord, DailySent } from './dailyRecord.ts';
 import { parseDailyResults, type DailyResults } from './dailyResults.ts';
@@ -56,12 +57,12 @@ export type LeaderboardStatus = 'unavailable' | 'sending' | 'stored' | 'updateNe
 // waits for the next time the daily is opened.
 export const RETRY_DELAYS_MS = [2_000, 5_000, 10_000, 20_000, 40_000];
 
-// Refusals that sending again can never change.
+// Refusals that sending again can never change. An older server's noAttempt is not one: the server now makes the
+// attempt with a run that has none, so it is tried again like any other answer it doesn't know.
 export const FINAL_REFUSALS = [
   'versionMismatch',
   'tooLate',
   'dayOver',
-  'noAttempt',
   'badLog',
   'logEnded',
   'inputsAfterFinish',
@@ -106,7 +107,9 @@ export function submitOutcome(reply: Reply): Outcome {
   const fields = typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
   if (status === 200 && (fields.status === 'stored' || fields.status === 'alreadyStored')) {
     const { ticks } = fields;
-    if (typeof ticks === 'number' && Number.isInteger(ticks) && ticks > 0) return { final: { status: 'stored', ticks } };
+    if (typeof ticks === 'number' && Number.isInteger(ticks) && ticks >= 1 && ticks <= MAX_RUN_TICKS) {
+      return { final: { status: 'stored', ticks } };
+    }
     return { retry: 'bad answer' };
   }
   const error = errorOf(body);
@@ -116,10 +119,13 @@ export function submitOutcome(reply: Reply): Outcome {
 }
 
 // start-attempt: done when the server answered for good (started, already started, or a refusal that the run's own
-// answer will make final); a missing answer, an error of the server, a sign-in left unauthorized and a day not open
-// yet (this clock ahead of the server's) are tried again.
+// answer will make final); a missing answer, an error of the server, a sign-in left unauthorized, a day not open
+// yet (this clock ahead of the server's) and a 200 that isn't the server's answer are tried again.
 export function attemptDone(reply: Reply): boolean {
-  if (reply.status === 200) return true;
+  if (reply.status === 200) {
+    const status = typeof reply.body === 'object' && reply.body !== null ? (reply.body as { status?: unknown }).status : undefined;
+    return status === 'started' || status === 'alreadyStarted';
+  }
   return reply.status >= 400 && reply.status < 500 && reply.status !== UNAUTHORIZED && errorOf(reply.body) !== 'dayNotOpen';
 }
 
@@ -291,6 +297,26 @@ export function createDailyBackend(config: BackendConfig | null, deps: (config: 
 // shown and waits for the next refresh; an answer for another day, after leaving, or older than one already taken is
 // dropped. Kept in memory only, the last day's, so reopening that day shows it while fetching again.
 export const RESULTS_REFRESH_MS = 60_000;
+
+// What the database's daily_results call gave: its HTTP status, the answer, and the error when it failed.
+export interface BoardReply {
+  status: number;
+  data: unknown;
+  error: unknown;
+}
+
+// The board as the signed-in player. A 401 (a token the server no longer takes while the sign-in still holds it
+// valid: this clock behind, a revoked session, new signing keys) refreshes the session once and asks again; any other
+// failure, or a second one, is null.
+export async function fetchBoard(auth: Auth, call: () => Promise<BoardReply>): Promise<unknown> {
+  if (!(await auth.token())) return null;
+  let reply = await call();
+  if (reply.status === UNAUTHORIZED) {
+    if (!(await auth.refresh())) return null;
+    reply = await call();
+  }
+  return reply.error ? null : reply.data;
+}
 
 export interface ResultsBoardDeps {
   fetch(day: number): Promise<unknown>; // the answer of daily_results; rejects (or gives null) when there is none

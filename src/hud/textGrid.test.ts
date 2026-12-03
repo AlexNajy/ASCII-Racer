@@ -85,6 +85,19 @@ describe('TextGrid', () => {
     expect(lines(grid)).toEqual(['....', '....']);
   });
 
+  it('erases a cell back to nothing, dirty only when it held something', () => {
+    const grid = new TextGrid(4, 2);
+    grid.put(1, 1, 'A', 0x123456, true);
+    grid.dirty = false;
+    grid.erase(1, 1);
+    expect(grid.dirty).toBe(true);
+    expect(Array.from(grid.data)).toEqual(Array.from(new TextGrid(4, 2).data));
+    grid.dirty = false;
+    grid.erase(1, 1);
+    grid.erase(9, 9);
+    expect(grid.dirty).toBe(false);
+  });
+
   it('resizes, clearing and marking dirty only when the size changes', () => {
     const grid = new TextGrid(4, 2);
     grid.write(0, 0, 'abcd');

@@ -205,7 +205,7 @@ describe('createCarVoices', () => {
     expect(started.length).toBeGreaterThan(0);
   });
 
-  it('frees every node when the lobby ends and when cleared, and a new lobby starts clean', () => {
+  it('frees every node when the lobby ends, and a new lobby starts clean', () => {
     const { audio, voices, context } = setup();
     audio.start();
     const base = audio.stats().nodes;
@@ -216,7 +216,10 @@ describe('createCarVoices', () => {
     expect(audio.stats().nodes).toBe(base + 1); // the cars bus stays
     expect(voices.slots()).toEqual([]);
     voices.update([frame(1, 10, 0)], origin, TOP, true);
-    voices.clear();
+    expect(audio.stats().nodes).toBe(base + 1 + 26);
+    voices.update([], origin, TOP, true);
+    context.time += 1;
+    voices.update([], origin, TOP, true);
     expect(voices.slots()).toEqual([]);
     expect(voices.leaving()).toBe(0);
     expect(audio.stats().nodes).toBe(base + 1);
@@ -325,6 +328,30 @@ describe('createCarVoices', () => {
     expect(spreads.every((spread) => spread.cents !== 0 && Math.abs(spread.cents) <= 20)).toBe(true);
     expect(new Set(spreads.map((spread) => spread.startAt)).size).toBe(slots.length);
     expect(spreads.every((spread) => spread.startAt > context.currentTime)).toBe(true);
+  });
+
+  it('makes the engine noise and the tyre noise once per context for the own car and every voice, and not across contexts', () => {
+    const { audio, voices, context, audioTuning } = setup();
+    audio.start();
+    createEngine(audio, audioTuning);
+    createScreech(audio, audioTuning);
+    voices.update([0, 1, 2, 3, 4, 5, 6].map((slot) => frame(slot, slot + 1, 0)), origin, TOP, true);
+    const made = new Set(context.sources.map((source) => source.buffer));
+    expect(context.sources).toHaveLength(2 * 8);
+    expect(made.size).toBe(2); // the engine's and the tyres' (their seeds differ)
+    const engineNoise = context.sources[0].buffer!;
+    const tyreNoise = context.sources[1].buffer!;
+    expect(engineNoise).not.toBe(tyreNoise);
+    expect(context.sources.filter((source) => source.buffer === engineNoise)).toHaveLength(8);
+    expect(context.sources.filter((source) => source.buffer === tyreNoise)).toHaveLength(8);
+
+    const other = setup();
+    other.audio.start();
+    createEngine(other.audio, other.audioTuning);
+    createScreech(other.audio, other.audioTuning);
+    expect(other.context.sources[0].buffer).not.toBe(engineNoise);
+    expect(other.context.sources[1].buffer).not.toBe(tyreNoise);
+    expect(Array.from(other.context.sources[0].buffer!.getChannelData(0).slice(0, 64))).toEqual(Array.from(engineNoise.getChannelData(0).slice(0, 64)));
   });
 
   it('retunes the engine and the tyres of every voice, keeping its pitch spread', () => {

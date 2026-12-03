@@ -5,7 +5,7 @@ import { roadGraph } from '../game/roadGraph.ts';
 import { generateRoute } from '../game/route.ts';
 import { blockRows } from './blockFont.ts';
 import type { Guidance } from './guidance.ts';
-import { drawHud, type RaceHudValues } from './hud.ts';
+import { drawHud, type RaceHudValues, type Rect } from './hud.ts';
 import { createMinimap } from './minimap.ts';
 import {
   ARROW_PANEL_HEIGHT,
@@ -245,26 +245,29 @@ describe('race HUD layout', () => {
     expect(bannerBottom).toBeLessThan(Math.min(mapTop, speedometerTop));
   });
 
-  it('drops the banner, then the arrow, then the timer as the grid shrinks', () => {
+  it('drops the arrow, then the timer as the grid shrinks, and shrinks the banner (see banner.test.ts)', () => {
     const shown = (columns: number, rows: number) => {
       const grid = new TextGrid(columns, rows);
-      hud(grid, { race: raceAt('countdown'), tick: 0, guidance: { kind: 'turn', turn: 'left', distance: 40 } });
+      const placed: Rect[] = [];
+      drawHud(grid, { speed: 10, topSpeed: 32, minimap: { minimap: createMinimap(city), car: { ...route.pose } }, race: { race: raceAt('countdown'), tick: 0, guidance: { kind: 'turn', turn: 'left', distance: 40 } } }, placed);
       const { timer, arrow, banner } = places(columns);
       const three = blockRows('3', 2);
       const threeLeft = banner.left + Math.floor((BANNER_WIDTH - three[0].length) / 2);
       return {
         timer: grid.get(timer.left, timer.top)?.code === '+'.charCodeAt(0),
         arrow: grid.get(arrow.left, arrow.top)?.code === '+'.charCodeAt(0),
-        banner: text(grid, threeLeft, banner.top + 1, three[0].length, three.length).join() === three.join(),
+        largeBanner: placed.some(({ top, width, height }) => top === banner.top && width === BANNER_WIDTH && height === BANNER_HEIGHT),
+        bigThree: text(grid, threeLeft, banner.top + 1, three[0].length, three.length).join() === three.join(),
       };
     };
-    expect(shown(...SMALL)).toEqual({ timer: true, arrow: true, banner: true });
-    // Too short for the banner: it needs its rows under the timer and a margin below.
+    expect(shown(...SMALL)).toEqual({ timer: true, arrow: true, largeBanner: true, bigThree: true });
+    // Too short for the large banner: it needs its rows under the timer and a margin below. The 3 keeps its size
+    // without the rows the final time needs.
     const bannerRows = 1 + TIMER_HEIGHT + 1 + BANNER_HEIGHT + 1;
-    expect(shown(213, bannerRows)).toEqual({ timer: true, arrow: true, banner: true });
-    expect(shown(213, bannerRows - 1)).toEqual({ timer: true, arrow: true, banner: false });
-    // Too narrow for the arrow beside the timer: the banner goes with it.
-    expect(shown(81, 40)).toEqual({ timer: true, arrow: false, banner: false });
+    expect(shown(213, bannerRows)).toEqual({ timer: true, arrow: true, largeBanner: true, bigThree: true });
+    expect(shown(213, bannerRows - 1)).toEqual({ timer: true, arrow: true, largeBanner: false, bigThree: true });
+    // Too narrow for the arrow beside the timer, and the minimap right under the timer: the 3 goes into its frame.
+    expect(shown(81, 40)).toEqual({ timer: true, arrow: false, largeBanner: false, bigThree: false });
     // Too narrow for the timer: nothing at the top at all (the speedometer still fits below).
     const narrow = new TextGrid(TIMER_WIDTH + 1, 40);
     hud(narrow, { race: raceAt('countdown'), tick: 0, guidance: { kind: 'gate', distance: 40 } });

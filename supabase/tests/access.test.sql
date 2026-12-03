@@ -2,7 +2,7 @@
 -- anonymous sign-in), switched with the JWT claims PostgREST sets.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(68);
+select plan(75);
 
 -- a: the player under test, b and c: other players
 insert into auth.users (id, is_anonymous) values
@@ -32,8 +32,10 @@ select is(
   0::bigint, 'no policy allows a write'
 );
 select is(
-  (select count(*) from pg_policies where schemaname = 'public' and tablename = 'run_logs'),
-  0::bigint, 'no policy on run_logs'
+  (select array_agg(format('%s | %s | %s | %s | %s', tablename, policyname, cmd, roles, qual)) from pg_policies
+   where schemaname = 'public'),
+  array['attempts | attempts: own | SELECT | {authenticated} | (user_id = ( SELECT auth.uid() AS uid))'],
+  'the one policy: a signed-in player selects its own attempts; none on runs or run_logs'
 );
 
 -- Exact table privileges (owner aside): TRUNCATE is the one write row level security does not stop.
@@ -48,7 +50,7 @@ $$;
 select is(pg_temp.privs(t, 'anon'), '', 'anon has no privilege on ' || t) from unnest(array['attempts', 'runs', 'run_logs']) t;
 select is(pg_temp.privs(t, 'public'), '', 'public has no privilege on ' || t) from unnest(array['attempts', 'runs', 'run_logs']) t;
 select is(pg_temp.privs('attempts', 'authenticated'), 'SELECT', 'authenticated: exactly SELECT on attempts');
-select is(pg_temp.privs('runs', 'authenticated'), 'SELECT', 'authenticated: exactly SELECT on runs');
+select is(pg_temp.privs('runs', 'authenticated'), '', 'authenticated: nothing on runs');
 select is(pg_temp.privs('run_logs', 'authenticated'), '', 'authenticated: nothing on run_logs');
 -- The migration grants these four; the local default privileges give service_role more, which is fine.
 select ok(
@@ -97,6 +99,15 @@ select is(
    where pronamespace = 'public'::regnamespace and has_function_privilege('authenticated', oid, 'execute')),
   array['daily_results(integer)'], 'daily_results is the only function in public authenticated can execute'
 );
+select is(
+  (select array_agg(oid::regprocedure::text) from pg_proc where pronamespace = 'public'::regnamespace and prosecdef),
+  array['daily_results(integer)'], 'daily_results is the only function in public that runs as its owner'
+);
+select is(
+  (select proowner from pg_proc where oid = 'public.daily_results(integer)'::regprocedure),
+  (select relowner from pg_class where oid = 'public.runs'::regclass),
+  'daily_results is owned by the owner of runs'
+);
 
 -- anon
 set local role anon;
@@ -127,8 +138,7 @@ set local role authenticated;
 set local request.jwt.claims to '{"sub":"00000000-0000-0000-0000-00000000000a","role":"authenticated"}';
 
 select is((select count(*) from public.attempts), 0::bigint, 'a without attempts sees no attempts');
-select is((select count(*) from public.runs where day = 10), 0::bigint, 'a without an attempt sees no runs of day 10');
-select is((select count(*) from public.runs), 0::bigint, 'a without attempts sees no runs');
+select throws_ok('select * from public.runs', '42501', null, 'a without attempts: runs unreadable');
 
 -- a's try for day 10 is used (written by the service role)
 reset role;
@@ -141,11 +151,10 @@ select results_eq(
   $$values ('00000000-0000-0000-0000-00000000000a'::uuid, 10)$$,
   'a sees only its own attempt'
 );
-select results_eq(
-  'select nickname, ticks from public.runs order by ticks',
-  $$values ('sea'::text, 4000), ('bee'::text, 5000)$$,
-  'a with an attempt for day 10 sees every run of day 10 and none of day 11'
-);
+select throws_ok('select * from public.runs', '42501', null, 'a with an attempt for day 10: runs unreadable');
+select throws_ok('select nickname, ticks from public.runs where day = 10', '42501', null, 'a: runs of day 10 unreadable');
+select is(public.daily_results(10) -> 'count', '2'::jsonb, 'a with an attempt for day 10 gets its board');
+select is(public.daily_results(11), null, 'a gets no board of day 11');
 
 -- a finished day 10
 reset role;
@@ -155,7 +164,21 @@ insert into public.run_logs (user_id, day, log) values ('00000000-0000-0000-0000
 set local role authenticated;
 set local request.jwt.claims to '{"sub":"00000000-0000-0000-0000-00000000000a","role":"authenticated"}';
 
-select is((select count(*) from public.runs where day = 10), 3::bigint, 'a sees its own run of day 10 with the others');
+select throws_ok(
+  $$select * from public.runs where user_id = '00000000-0000-0000-0000-00000000000a'$$,
+  '42501', null, 'a: its own run unreadable'
+);
+select throws_ok('select count(*) from public.runs', '42501', null, 'a: runs uncountable');
+select is(
+  public.daily_results(10),
+  '{"count": 3, "own": {"ticks": 4200, "rank": 2, "slower": 1},
+    "top": [{"rank": 1, "nickname": "sea", "ticks": 4000, "own": false},
+            {"rank": 2, "nickname": "anon", "ticks": 4200, "own": true},
+            {"rank": 3, "nickname": "bee", "ticks": 5000, "own": false}],
+    "histogram": {"from": 4000, "to": 5000, "counts": [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]}}'::jsonb,
+  'a who finished day 10 gets the board through daily_results'
+);
 select throws_ok('select * from public.run_logs', '42501', null, 'a: run_logs unreadable');
 select throws_ok(
   $$select log from public.run_logs where user_id = '00000000-0000-0000-0000-00000000000a'$$,
@@ -203,6 +226,7 @@ set local role authenticated;
 set local request.jwt.claims to '{"sub":"00000000-0000-0000-0000-00000000000a","role":"authenticated"}';
 
 select is((select count(*) from public.run_logs), 0::bigint, 'rls: a reads no logs');
+select is((select count(*) from public.runs), 0::bigint, 'rls: a reads no runs, not even of day 10');
 select is((select count(*) from public.attempts), 1::bigint, 'rls: a still reads only its own attempt');
 select throws_ok(
   $$insert into public.attempts (user_id, day) values ('00000000-0000-0000-0000-00000000000a', 11)$$,

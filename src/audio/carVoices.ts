@@ -150,7 +150,6 @@ export interface CarVoices {
   leaving(): number;
   describe(): { slot: number; gate: number; x: number; z: number; engineLevel: number; screechLevel: number }[]; // audio=debug
   retune(): void; // every voice takes the tuning again: the engine's, the tyres' and the panners' numbers
-  clear(): void; // disposes everything at once
 }
 
 // Puts the listener at the pose, gliding unless `jump`. Firefox has no listener params, only the two methods, which
@@ -315,11 +314,6 @@ export function createCarVoices(audio: Audio, tuning: AudioTuning): CarVoices {
         retuneEngine(voice.engine, tuning.engine, context.currentTime, voice.cents);
         retuneScreech(voice.screech, tuning.tyres, context.currentTime);
       }
-    },
-    clear() {
-      for (const voice of voices.values()) dispose(voice);
-      voices.clear();
-      for (const voice of leaving.splice(0)) dispose(voice);
     },
   };
 }

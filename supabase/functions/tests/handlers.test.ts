@@ -1,4 +1,4 @@
-import { assertEquals } from '@std/assert';
+import { assert, assertEquals } from '@std/assert';
 import {
   DAY_GRACE_MS,
   startAttempt,
@@ -32,9 +32,6 @@ class FakeStore implements Store {
     this.attempts.add(key);
     return Promise.resolve(isNew);
   }
-  hasAttempt(userId: string, day: number) {
-    return Promise.resolve(this.attempts.has(`${userId}/${day}`));
-  }
   runTicks(userId: string, day: number) {
     return Promise.resolve(this.runs.get(`${userId}/${day}`)?.ticks ?? null);
   }
@@ -42,6 +39,7 @@ class FakeStore implements Store {
     const key = `${run.userId}/${run.day}`;
     const ticks = this.racedTicks ?? this.runs.get(key)?.ticks;
     if (ticks !== undefined) return Promise.resolve({ stored: false, ticks });
+    this.attempts.add(key); // as store_run: the attempt with the run when there is none
     this.runs.set(key, run);
     return Promise.resolve({ stored: true, ticks: run.ticks });
   }
@@ -167,11 +165,83 @@ Deno.test('submit-run: the day by the server clock', async () => {
   }
 });
 
-Deno.test('submit-run: no attempt for the day', async () => {
+Deno.test('submit-run: no attempt for the day: stored like any other, the attempt made with it', async () => {
   const store = withAttempt(DAY, OTHER);
   store.attempts.add(`${USER}/${DAY - 1}`);
-  assertEquals(await submitRun(submission(), USER, at(DAY, NOON), store), refused(409, 'noAttempt'));
-  assertEquals(store.runs.size, 0);
+  assertEquals(await submitRun(submission(), USER, at(DAY, NOON), store), {
+    code: 200,
+    body: { status: 'stored', ticks: driven.ticks },
+  });
+  assertEquals(store.runs.get(`${USER}/${DAY}`)?.ticks, driven.ticks);
+  assert(store.attempts.has(`${USER}/${DAY}`));
+});
+
+Deno.test('submit-run: started offline, sent the next day after start-attempt is over: stored', async () => {
+  const store = new FakeStore();
+  const nextDay = at(DAY + 1, 3600 * MS_SECOND);
+  assertEquals(await startAttempt({ day: DAY }, USER, nextDay, store), refused(409, 'dayOver'));
+  assertEquals(store.attempts.size, 0);
+  assertEquals(await submitRun(submission(), USER, nextDay, store), {
+    code: 200,
+    body: { status: 'stored', ticks: driven.ticks },
+  });
+  assertEquals([...store.attempts], [`${USER}/${DAY}`]);
+  assertEquals(await submitRun(submission(), USER, at(DAY + 1, LAST_MS), store), {
+    code: 200,
+    body: { status: 'alreadyStored', ticks: driven.ticks },
+  });
+});
+
+Deno.test('submit-run: no attempt and outside the window: refused, nothing made', async () => {
+  const cases: [number, string][] = [
+    [at(DAY + 2, 0), 'tooLate'],
+    [at(DAY + 5, NOON), 'tooLate'],
+    [at(DAY - 1, LAST_MS), 'dayNotOpen'],
+  ];
+  for (const [now, error] of cases) {
+    const store = new FakeStore();
+    assertEquals(await submitRun(submission(), USER, now, store), refused(409, error));
+    assertEquals([store.attempts.size, store.runs.size], [0, 0]);
+  }
+});
+
+Deno.test('submit-run: no attempt and a refused run: nothing stored, no attempt made', async () => {
+  const cases: [Record<string, unknown>, Reply][] = [
+    [{ log: encodeLogText(driven.log.slice(0, 100)) }, refused(422, 'logEnded')],
+    [{ log: 'not base64!' }, refused(422, 'badLog', { fault: 'text' })],
+    [{ version: SIMULATION_VERSION + 1 }, refused(409, 'versionMismatch', { version: SIMULATION_VERSION })],
+    [{ nickname: 'x' }, refused(422, 'invalidNickname')],
+    [{ day: '330' }, refused(400, 'malformed')],
+  ];
+  for (const [overrides, reply] of cases) {
+    const store = new FakeStore();
+    assertEquals(await submitRun(submission(overrides), USER, at(DAY, NOON), store), reply);
+    assertEquals([store.attempts.size, store.runs.size], [0, 0]);
+  }
+});
+
+Deno.test('submit-run: two submits without an attempt racing leave one run and one attempt', async () => {
+  const store = new FakeStore();
+  const replies = await Promise.all([
+    submitRun(submission({ nickname: 'first' }), USER, at(DAY + 1, NOON), store),
+    submitRun(submission({ nickname: 'second' }), USER, at(DAY + 1, NOON), store),
+  ]);
+  assertEquals(replies.map((reply) => [reply.code, reply.body.ticks]), [[200, driven.ticks], [200, driven.ticks]]);
+  assertEquals(replies.map((reply) => reply.body.status).sort(), ['alreadyStored', 'stored']);
+  assertEquals([store.attempts.size, store.runs.size], [1, 1]);
+});
+
+Deno.test('submit-run: a submit and a late start-attempt racing, either way round', async () => {
+  for (const startFirst of [true, false]) {
+    const store = new FakeStore();
+    const submit = () => submitRun(submission(), USER, at(DAY, NOON), store);
+    const start = () => startAttempt({ day: DAY }, USER, at(DAY, NOON), store);
+    const [first, second] = startFirst ? await Promise.all([start(), submit()]) : await Promise.all([submit(), start()]);
+    const [started, submitted] = startFirst ? [first, second] : [second, first];
+    assertEquals(submitted, { code: 200, body: { status: 'stored', ticks: driven.ticks } });
+    assertEquals(started.code, 200);
+    assertEquals([store.attempts.size, store.runs.size], [1, 1]);
+  }
 });
 
 Deno.test('submit-run: a stored run is answered without looking at the log', async () => {
@@ -249,7 +319,7 @@ Deno.test('submit-run: the cheaper check answers first', async () => {
     [{ version: 99, nickname: 'x', log: '' }, late, new FakeStore(), 'versionMismatch'],
     [{ nickname: 'x', log: '' }, late, new FakeStore(), 'invalidNickname'],
     [{ log: '' }, late, new FakeStore(), 'tooLate'],
-    [{ log: '' }, at(DAY, NOON), new FakeStore(), 'noAttempt'],
+    [{ log: '' }, at(DAY, NOON), new FakeStore(), 'badLog'],
     [{ log: '' }, at(DAY, NOON), withAttempt(), 'badLog'],
   ];
   for (const [overrides, now, store, error] of cases) {

@@ -296,10 +296,11 @@ describe('daily results board screen', () => {
           continue;
         }
         styles.add(JSON.stringify(layout.style));
-        for (const count of grid.writes.values()) expect(count, `${columns} × ${rows}`).toBe(1);
-        for (const key of grid.writes.keys()) {
+        const problems: string[] = [];
+        for (const [key, count] of grid.writes) {
           const [x, y] = [key % 100_000, Math.floor(key / 100_000)];
-          expect(x >= 0 && x < columns && y >= 0 && y < rows, `${columns} × ${rows} cell ${x}, ${y}`).toBe(true);
+          if (count !== 1) problems.push(`${columns} × ${rows} cell ${x}, ${y} written ${count} times`);
+          if (!(x >= 0 && x < columns && y >= 0 && y < rows)) problems.push(`${columns} × ${rows} cell ${x}, ${y} outside the grid`);
         }
         const rects: Rect[] = [
           { left: layout.titleLeft, top: layout.titleTop, width: layout.title[0].length, height: layout.title.length },
@@ -308,13 +309,14 @@ describe('daily results board screen', () => {
         ];
         if (layout.linesHeight > 0) rects.push({ left: layout.linesLeft, top: layout.linesTop, width: layout.linesWidth, height: layout.linesHeight });
         for (const [i, a] of rects.entries()) {
-          expect(a.left >= 1 && a.top >= 1 && a.left + a.width <= columns - 1 && a.top + a.height <= rows - 1, `${columns} × ${rows}`).toBe(true);
-          for (const b of rects.slice(i + 1)) expect(overlap(a, b), `${columns} × ${rows}`).toBe(false);
+          if (!(a.left >= 1 && a.top >= 1 && a.left + a.width <= columns - 1 && a.top + a.height <= rows - 1)) problems.push(`${columns} × ${rows} rect ${i} outside the margin`);
+          for (const [j, b] of rects.slice(i + 1).entries()) if (overlap(a, b)) problems.push(`${columns} × ${rows} rects ${i} and ${i + 1 + j} overlap`);
         }
+        if (problems.length > 0) expect(problems).toEqual([]);
         expect(menuEntryAt(layout, layout.listLeft + 2, layout.entryRows[0])).toBe(0);
         grid.dirty = false;
         drawDailyResultsScreen(grid, shown);
-        expect(grid.dirty).toBe(false);
+        if (grid.dirty) expect(`${columns} × ${rows}: a second draw of the same state changed the grid`).toBe('');
       }
     }
     expect(styles.size).toBeGreaterThan(8);

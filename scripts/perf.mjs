@@ -344,6 +344,12 @@ async function rendererFacts(page) {
   });
 }
 
+// Enter acts only on a screen a frame has drawn, so it waits for one.
+async function pressKey(page, key) {
+  if (key === 'Enter') await page.waitForFunction(() => window.perfProbe?.state().screenDrawn, null, { timeout: READY_TIMEOUT_MS, polling: 50 });
+  await page.keyboard.press(key);
+}
+
 async function waitFor(page, until) {
   await page.waitForFunction(
     (until) => {
@@ -371,10 +377,10 @@ async function runSituation(browser, name, size, throttle) {
   await page.keyboard.press('Shift'); // a gesture, so the sound runs as it does for a player
   if (situation.enter) {
     const [first, between, second] = situation.enter;
-    await page.keyboard.press(first);
+    await pressKey(page, first);
     await waitFor(page, between);
     await page.evaluate(() => window.__perf.reset());
-    await page.keyboard.press(second);
+    await pressKey(page, second);
   }
   await waitFor(page, situation.until);
   // From the second key (the race's start) to the car running: the countdown, its first frames and first use of
@@ -511,13 +517,13 @@ async function lobbyRun(measured, size, throttle, lobbyBase) {
       await page.goto(`${lobbyBase}?lobby=debug&perf=1${full ? '' : '&nocity=1'}`);
       await page.waitForFunction(() => window.perfProbe?.state().kind === 'menu', null, { timeout: READY_TIMEOUT_MS });
       if (i === 0) {
-        for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'Enter', 'ArrowUp', 'Enter']) await page.keyboard.press(key);
+        for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'Enter', 'ArrowUp', 'Enter']) await pressKey(page, key);
         await page.waitForFunction(() => window.lobbyDebug().view?.status === 'open', null, { timeout: READY_TIMEOUT_MS });
       } else {
         const code = await players[0].evaluate(() => window.lobbyDebug().view.code);
-        for (const key of ['ArrowDown', 'ArrowDown', 'Enter']) await page.keyboard.press(key);
+        for (const key of ['ArrowDown', 'ArrowDown', 'Enter']) await pressKey(page, key);
         await page.keyboard.type(code);
-        await page.keyboard.press('Enter');
+        await pressKey(page, 'Enter');
       }
       players.push(page);
     }
