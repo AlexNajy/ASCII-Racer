@@ -37,6 +37,7 @@ export interface UrlParams {
   entry: number | null; // the menu entry (with state=results the finish screen's option, state=settings or garage the row) selected at the start, 0 first
   edit: string | null; // with state=settings: the nickname being typed, as if typed so far; with state=createlobby: the seed's digits; with state=joinlobby: the code
   joinStatus: JoinStatus | null; // with state=joinlobby: the status line shown
+  rule: boolean; // rule=1 with state=settings and edit=: the nickname's rule shown, as after a dropped character
   members: number | null; // with state=lobby under shot: a made-up lobby of this many players
   lobbyRace: SampleRaceKind | null; // with state=lobby and tick=: a held lobby race (dev/sampleRace.ts)
   guest: boolean; // with state=lobby under shot and members= of 2 or more: the player is a guest, the first made-up member hosts
@@ -131,6 +132,7 @@ export function parseUrlParams(search: string): UrlParams {
   const audio = query.get('audio');
   const lobby = query.get('lobby');
   const joinStatus = query.get('joinstatus');
+  const rule = query.get('rule');
   const members = query.get('members');
   const lobbyRace = query.get('lobbyrace');
   const guest = query.get('guest');
@@ -227,6 +229,7 @@ export function parseUrlParams(search: string): UrlParams {
   if (joinStatus !== null && (state !== 'joinlobby' || !JOIN_STATUSES.includes(joinStatus as JoinStatus))) {
     throw new Error(`URL parameter joinstatus: needs state=joinlobby and one of ${JOIN_STATUSES.join(', ')}`);
   }
+  if (rule !== null && (rule !== '1' || state !== 'settings' || edit === null)) throw new Error('URL parameter rule: only rule=1, with state=settings and edit=');
   const membersNumber = members === null ? null : number('members', members);
   if (membersNumber !== null && (state !== 'lobby' || !Number.isInteger(membersNumber) || membersNumber < 1 || membersNumber > MAX_PLAYERS)) {
     throw new Error(`URL parameter members: needs state=lobby and a whole number, 1 to ${MAX_PLAYERS}`);
@@ -299,6 +302,7 @@ export function parseUrlParams(search: string): UrlParams {
     entry: entryNumber,
     edit,
     joinStatus: joinStatus as JoinStatus | null,
+    rule: rule === '1',
     members: membersNumber,
     lobbyRace: lobbyRace as SampleRaceKind | null,
     guest: guest === '1',

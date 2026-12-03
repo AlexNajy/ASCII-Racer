@@ -15,10 +15,11 @@ export const ROW_LABELS: Record<SettingsRow, string> = {
   fullscreen: 'fullscreen',
 };
 
-// The nickname being typed. `tooShort` is set by an Enter that couldn't save it, until the next change.
+// The nickname being typed. `ruleShown` is set by an Enter that couldn't save it, or a character the rule drops, until
+// the next change.
 export interface NicknameEdit {
   text: string;
-  tooShort: boolean;
+  ruleShown: boolean;
 }
 
 export interface SettingsScreen {
@@ -64,6 +65,38 @@ export function modifiedKeyOutcome(editing: boolean, mods: { ctrlKey: boolean; m
   return 'read';
 }
 
+// Whether a held key's repeats act: typing, moving and stepping a value do; Enter, Esc and switching mute or
+// fullscreen don't.
+export function settingsKeyRepeats(screen: SettingsScreen, key: SettingsKey): boolean {
+  if (key === 'enter' || key === 'escape') return false;
+  if (screen.editing || (key !== 'left' && key !== 'right')) return true;
+  const row = SETTINGS_ROWS[screen.selected];
+  return row === 'volume' || row === 'glyphSize';
+}
+
+// The most of a paste that is read: codes, seeds and nicknames are short, the rest of a long paste is never looked at.
+export const PASTE_MAX = 64;
+
+// A paste as the characters typed one after another, through the screen's own typing rule `type`; line breaks at its
+// end (a copied line often has one) are not typed.
+export function typePasted<S>(screen: S, text: unknown, type: (screen: S, key: SettingsKey) => S): S {
+  if (typeof text !== 'string') return screen;
+  return Array.from(text.slice(0, PASTE_MAX).replace(/[\r\n]+$/, '')).reduce((typed, char) => type(typed, { char }), screen);
+}
+
+// A paste into the nickname being typed: each character as if typed, and the rule shown when any was dropped. Null
+// when no nickname is typed, so the paste is the browser's.
+export function settingsPaste(screen: SettingsScreen, settings: PlayerSettings, text: unknown): SettingsScreen | null {
+  if (!screen.editing) return null;
+  let dropped = false;
+  const typed = typePasted(screen, text, (typing, key) => {
+    const next = settingsKey(typing, settings, key).screen;
+    if (next.editing?.text === typing.editing?.text) dropped = true;
+    return next;
+  });
+  return typed === screen ? screen : { ...typed, editing: typed.editing && { ...typed.editing, ruleShown: dropped } };
+}
+
 export function wrapSettingsRow(index: number): number {
   const count = SETTINGS_ROWS.length;
   return ((index % count) + count) % count;
@@ -76,17 +109,17 @@ function change(screen: SettingsScreen, settings: PlayerSettings, more: Partial<
 function editKey(screen: SettingsScreen, edit: NicknameEdit, settings: PlayerSettings, key: SettingsKey): SettingsChange {
   const editing = (next: NicknameEdit | null) => ({ ...screen, editing: next });
   if (typeof key === 'object') {
-    if (!nicknameCharacter(key.char) || edit.text.length >= NICKNAME_MAX) return change(screen, settings);
-    return change(editing({ text: edit.text + key.char, tooShort: false }), settings);
+    if (!nicknameCharacter(key.char) || edit.text.length >= NICKNAME_MAX) return change(editing({ ...edit, ruleShown: true }), settings);
+    return change(editing({ text: edit.text + key.char, ruleShown: false }), settings);
   }
   switch (key) {
     case 'backspace':
-      return change(editing({ text: edit.text.slice(0, -1), tooShort: false }), settings);
+      return change(editing({ text: edit.text.slice(0, -1), ruleShown: false }), settings);
     case 'escape':
       return change(editing(null), settings);
     case 'enter': {
       const nickname = normaliseNickname(edit.text);
-      if (!validNickname(nickname)) return change(editing({ ...edit, tooShort: true }), settings);
+      if (!validNickname(nickname)) return change(editing({ ...edit, ruleShown: true }), settings);
       return change(editing(null), { ...settings, nickname });
     }
     default:
@@ -102,7 +135,7 @@ export function settingsKey(screen: SettingsScreen, settings: PlayerSettings, ke
   const step = key === 'left' ? -1 : key === 'right' ? 1 : 0;
   switch (SETTINGS_ROWS[screen.selected]) {
     case 'nickname':
-      return key === 'enter' ? change({ ...screen, editing: { text: settings.nickname, tooShort: false } }, settings) : change(screen, settings);
+      return key === 'enter' ? change({ ...screen, editing: { text: settings.nickname, ruleShown: false } }, settings) : change(screen, settings);
     case 'volume':
       return change(screen, withVolume(settings, settings.volume + step));
     case 'mute':

@@ -3,10 +3,12 @@ import { dailyRace } from '../game/daily.ts';
 import { defaultLobbySettings } from '../game/lobbySettings.ts';
 import { applyLobbyScreen, createLobbyKey, createLobbyScreen, lobbySettingsOf, LOBBY_ROWS } from './createLobbyMenu.ts';
 import { dailyEntry, startDaily } from './dailyFlow.ts';
-import { CREATE_LOBBY, dailyRacing, dailyResults, hostLobby, loaded, loading, loadingChangedLobby, loadingLobby, MENU, pressEnter, pressEscape, race, type GameState, type LobbyState } from './gameState.ts';
+import { CREATE_LOBBY, dailyRacing, selectEntry, dailyResults, hostLobby, loaded, loading, loadingChangedLobby, loadingLobby, MENU, pressEnter, pressEscape, race, type GameState, type LobbyState } from './gameState.ts';
 import { lobbyKey } from './lobbyMenu.ts';
-import { settingsKeyFromEvent } from './settingsMenu.ts';
-import { asksQuestion, drawnScreen, ENTER_CODES, isEnterCode, screenDrawn, screenOf } from './shownScreen.ts';
+import { screenEntry } from './mainMenu.ts';
+import { DEFAULT_PLAYER_SETTINGS } from './settings.ts';
+import { GLYPH_SIZE_MORE, settingsClick, settingsKeyFromEvent, SETTINGS_ROWS } from './settingsMenu.ts';
+import { asksQuestion, clickAction, ClickRun, drawnScreen, ENTER_CODES, isEnterCode, screenDrawn, screenOf } from './shownScreen.ts';
 
 const DAY = 329;
 const today = dailyRace(DAY);
@@ -192,5 +194,77 @@ describe('the codes that mean Enter', () => {
     expect(isEnterCode('NumpadEnter')).toBe(true);
     expect(isEnterCode('Space')).toBe(false);
     for (const code of ENTER_CODES) expect(settingsKeyFromEvent(code, 'Enter', false)).toBe('enter');
+  });
+});
+
+describe('the later clicks of a double-click', () => {
+  // A click as main.ts's click path takes it: the run is told of every click, and a click acts only on a drawn screen.
+  function clicker(start: GameState) {
+    const p = page(start);
+    const run = new ClickRun();
+    return {
+      p,
+      click(detail: number, act: (state: GameState) => GameState) {
+        const acts = run.acts(detail, screenOf(p.state));
+        if (acts && p.onScreen()) p.set(act(p.state));
+      },
+    };
+  }
+
+  it('do nothing on the screen the first click opened', () => {
+    const { p, click } = clicker(MENU);
+    p.frame();
+    const openSettings = (state: GameState) => pressEnter(selectEntry(state, screenEntry('settings')));
+    click(1, openSettings);
+    expect(p.state.kind).toBe('settings');
+    p.frame();
+    const nickname = SETTINGS_ROWS.indexOf('nickname');
+    const typeName = (state: GameState) => (state.kind === 'settings' ? { ...state, ...settingsClick(state, DEFAULT_PLAYER_SETTINGS, nickname, 0).screen } : state);
+    click(2, typeName);
+    click(3, typeName);
+    expect(p.state).toMatchObject({ kind: 'settings', editing: null });
+    click(1, typeName);
+    expect(p.state).toMatchObject({ kind: 'settings', editing: { text: DEFAULT_PLAYER_SETTINGS.nickname } });
+  });
+
+  it('all act when they stay on one screen: five fast clicks on an arrow are five steps', () => {
+    const start: GameState = { kind: 'settings', selected: SETTINGS_ROWS.indexOf('glyphSize'), editing: null };
+    const { p, click } = clicker(start);
+    p.frame();
+    let player = { ...DEFAULT_PLAYER_SETTINGS, cellWidth: 6 };
+    const step = (state: GameState) => {
+      if (state.kind !== 'settings') return state;
+      const change = settingsClick(state, player, SETTINGS_ROWS.indexOf('glyphSize'), GLYPH_SIZE_MORE);
+      player = change.settings;
+      return { ...state, ...change.screen };
+    };
+    for (const detail of [1, 2, 3, 4, 5]) {
+      click(detail, step);
+      p.frame();
+    }
+    expect(player.cellWidth).toBe(11);
+  });
+
+  it('do not capture the pointer on a screen without a list the first click opened; a separate click does', () => {
+    const run = new ClickRun();
+    const hasList = (state: GameState) => ['menu', 'results', 'settings', 'garage', 'createLobby', 'joinLobby', 'dailyResults'].includes(state.kind);
+    const click = (detail: number, state: GameState) => clickAction(run.acts(detail, screenOf(state)), hasList(state), hasList(state));
+    const driving = race('unlimited', null);
+    expect(click(1, MENU)).toBe('list');
+    expect(click(2, loading('unlimited'))).toBe('nothing');
+    expect(click(3, driving)).toBe('nothing');
+    expect(click(1, driving)).toBe('capture');
+    expect(click(2, driving)).toBe('capture');
+    // The fly camera hides a list: no capture there either.
+    expect(clickAction(true, false, true)).toBe('nothing');
+  });
+
+  it('take a click with no count (0, or not a number) as the first of a run', () => {
+    const run = new ClickRun();
+    expect(run.acts(1, 'menu')).toBe(true);
+    expect(run.acts(2, 'settings')).toBe(false);
+    expect(run.acts(0, 'settings')).toBe(true);
+    expect(run.acts(Number.NaN, 'menu')).toBe(true);
+    expect(run.acts(2, 'menu')).toBe(true);
   });
 });

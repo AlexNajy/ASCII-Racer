@@ -529,9 +529,10 @@ export function createDevMenu(
 
   window.addEventListener('keydown', (event) => {
     if (event.code !== 'Backquote') return;
+    event.preventDefault();
+    if (event.repeat) return;
     panel.hidden = !panel.hidden;
     onToggle(!panel.hidden);
-    event.preventDefault();
   });
 
   return {

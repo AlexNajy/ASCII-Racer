@@ -8,7 +8,7 @@ import { blockRows } from './blockFont.ts';
 import type { Guidance } from './guidance.ts';
 import { drawHud, END_RACE_QUESTION, type HudValues, type Rect } from './hud.ts';
 import type { LobbyHudValues } from './lobbyHud.ts';
-import { boardLine } from './lobbyRaceHud.ts';
+import { boardLine, boardSize } from './lobbyRaceHud.ts';
 import { createMinimap, type Minimap } from './minimap.ts';
 import { FINISH_SHOWN_TICKS, markedWord, spacedWord, TIMER_HEIGHT, TIMER_WIDTH } from './raceHud.ts';
 import { TextGrid } from './textGrid.ts';
@@ -361,10 +361,12 @@ describe('race banner places the questions and lines as before', () => {
       return `${key(question)} ${placed.slice(0, -1).some((rect) => overlap(rect, question)) ? 'over' : 'free'}`;
     }
     const line = placed.find((rect) => rect.height === 1);
-    return line ? key(line) : 'none';
+    const board = name === 'results line' ? placed.find((rect) => rect.top === MARGIN && [false, true].some((compact) => rect.width === boardSize(variant.values!.board!, compact).width)) : undefined;
+    return line ? key(line) : board ? `board ${key(board)}` : 'none';
   }
 
-  // left,top,width,height of the question (and whether it covers another element, the banner included) or of the line,
+  // left,top,width,height of the question (and whether it covers another element, the banner included) or of the line
+  // (the results board's when shown whole, which since 2026-12-03 also tries the places right of the top centre),
   // per grid in a running race, in the countdown and with no race (a lobby's spectator), with the default city's map; literals taken from the code as it was.
   const PINS: Record<string, Record<string, [string, string, string]>> = {
     'give-up idle': {
@@ -413,13 +415,13 @@ describe('race banner places the questions and lines as before', () => {
       '213x65': ['89,33,34,1', '89,33,34,1', '89,1,34,1'],
     },
     'results line': {
-      '133x45': ['56,9,21,1', '56,9,21,1', 'none'],
-      '128x44': ['53,9,21,1', '53,9,21,1', 'none'],
-      '160x57': ['69,33,21,1', '69,33,21,1', 'none'],
-      '128x41': ['53,9,21,1', '53,9,21,1', '53,1,21,1'],
-      '120x42': ['49,9,21,1', '49,9,21,1', 'none'],
-      '102x35': ['40,9,21,1', '40,9,21,1', 'none'],
-      '213x65': ['96,33,21,1', '96,33,21,1', 'none'],
+      '133x45': ['56,9,21,1', '56,9,21,1', 'board 57,1,38,15'],
+      '128x44': ['53,9,21,1', '53,9,21,1', 'board 57,1,38,15'],
+      '160x57': ['board 121,1,38,15', 'board 121,1,38,15', 'board 61,1,38,15'],
+      '128x41': ['53,9,21,1', '53,9,21,1', 'board 57,1,38,15'],
+      '120x42': ['49,9,21,1', '49,9,21,1', 'board 57,1,38,15'],
+      '102x35': ['40,9,21,1', '40,9,21,1', 'board 41,1,38,15'],
+      '213x65': ['board 148,1,38,15', 'board 148,1,38,15', 'board 87,1,38,15'],
     },
   };
 

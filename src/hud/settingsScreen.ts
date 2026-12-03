@@ -173,7 +173,7 @@ export function settingsRowAt(layout: SettingsLayout, column: number, row: numbe
 
 function hint({ screen }: SettingsView, sizes: Metrics): { text: string; color: number } {
   if (screen.editing) {
-    return screen.editing.tooShort ? { text: sizes.tooShortHint, color: WARNING_COLOR } : { text: sizes.editHint, color: HINT_COLOR };
+    return screen.editing.ruleShown ? { text: sizes.tooShortHint, color: WARNING_COLOR } : { text: sizes.editHint, color: HINT_COLOR };
   }
   return { text: sizes.hints[SETTINGS_ROWS[screen.selected]], color: HINT_COLOR };
 }

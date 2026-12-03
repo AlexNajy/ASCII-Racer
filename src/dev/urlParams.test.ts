@@ -5,7 +5,7 @@ import { CELL_WIDTH_MAX, CELL_WIDTH_MIN } from './menu.ts';
 
 describe('parseUrlParams', () => {
   it('is a no-op without parameters', () => {
-    expect(parseUrlParams('')).toEqual({ seed: null, blocks: null, day: null, renderMode: null, camera: null, tick: null, shot: false, drive: false, replay: false, hud: null, cellWidth: null, race: true, gate: null, car: null, state: 'menu', dnf: false, next: null, giveUp: false, board: null, entry: null, edit: null, joinStatus: null, members: null, lobbyRace: null, guest: false, ask: false, lobbyEdit: false, noCity: false, shape: null, color: null, lobbyDebug: false, audioDebug: false, dailyStorage: true, perf: false, autodrive: false });
+    expect(parseUrlParams('')).toEqual({ seed: null, blocks: null, day: null, renderMode: null, camera: null, tick: null, shot: false, drive: false, replay: false, hud: null, cellWidth: null, race: true, gate: null, car: null, state: 'menu', dnf: false, next: null, giveUp: false, board: null, entry: null, edit: null, joinStatus: null, rule: false, members: null, lobbyRace: null, guest: false, ask: false, lobbyEdit: false, noCity: false, shape: null, color: null, lobbyDebug: false, audioDebug: false, dailyStorage: true, perf: false, autodrive: false });
   });
 
   it('reads blocks as a whole number from 3 to 14, never with a daily state', () => {
@@ -323,6 +323,12 @@ describe('parseUrlParams', () => {
     }
     expect(parseUrlParams('?state=lobby&members=5').members).toBe(5);
     for (const bad of ['?members=3', '?state=lobby&members=0', '?state=lobby&members=9', '?state=lobby&members=2.5']) expect(() => parseUrlParams(bad), bad).toThrow();
+  });
+
+  it('shows the nickname rule only on the settings while a nickname is typed', () => {
+    expect(parseUrlParams('?state=settings&edit=Zo&rule=1').rule).toBe(true);
+    expect(parseUrlParams('?state=settings&edit=Zo').rule).toBe(false);
+    for (const bad of ['?state=settings&rule=1', '?state=settings&edit=Zo&rule=2', '?state=joinlobby&edit=AB&rule=1', '?rule=1']) expect(() => parseUrlParams(bad), bad).toThrow();
   });
 
   it('types the create screen\'s seed only on its row', () => {

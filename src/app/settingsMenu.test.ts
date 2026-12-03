@@ -4,11 +4,14 @@ import { DEFAULT_PLAYER_SETTINGS, VOLUME_STEPS, type PlayerSettings } from './se
 import {
   GLYPH_SIZE_LESS,
   GLYPH_SIZE_MORE,
+  PASTE_MAX,
   selectSettingsRow,
   settingsClick,
   settingsKey,
   modifiedKeyOutcome,
   settingsKeyFromEvent,
+  settingsKeyRepeats,
+  settingsPaste,
   settingsValue,
   SETTINGS_ROWS,
   type SettingsKey,
@@ -70,7 +73,7 @@ describe('settings keys', () => {
 
   it('types a nickname from the current one: Enter starts, Backspace deletes, Enter saves it', () => {
     const started = settingsKey(on('nickname'), SETTINGS, 'enter');
-    expect(started.screen.editing).toEqual({ text: 'anon', tooShort: false });
+    expect(started.screen.editing).toEqual({ text: 'anon', ruleShown: false });
     const typed = press(started.screen, SETTINGS, [...Array(4).fill('backspace'), ...type('Speedy 7')]);
     expect(typed.screen.editing?.text).toBe('Speedy 7');
     const saved = settingsKey(typed.screen, typed.settings, 'enter');
@@ -79,35 +82,79 @@ describe('settings keys', () => {
   });
 
   it('types w, s, a, d and other movement letters instead of acting on them', () => {
-    const editing: SettingsScreen = { selected: row('nickname'), editing: { text: '', tooShort: false } };
+    const editing: SettingsScreen = { selected: row('nickname'), editing: { text: '', ruleShown: false } };
     const result = press(editing, SETTINGS, type('wasd WASD'));
-    expect(result.screen).toEqual({ selected: row('nickname'), editing: { text: 'wasd WASD', tooShort: false } });
+    expect(result.screen).toEqual({ selected: row('nickname'), editing: { text: 'wasd WASD', ruleShown: false } });
     expect(result.leave || result.toggleFullscreen).toBe(false);
     for (const key of ['up', 'down', 'left', 'right'] as const) expect(settingsKey(editing, SETTINGS, key).screen).toEqual(editing);
   });
 
   it('takes only letters, digits and spaces, up to 12', () => {
-    const editing: SettingsScreen = { selected: 0, editing: { text: '', tooShort: false } };
+    const editing: SettingsScreen = { selected: 0, editing: { text: '', ruleShown: false } };
     expect(press(editing, SETTINGS, type('a-b_c!é.')).screen.editing?.text).toBe('abc');
     expect(press(editing, SETTINGS, type('abcdefghijklmnop')).screen.editing?.text).toBe('abcdefghijkl');
   });
 
+  it('shows the rule as soon as a typed character is dropped, until the next change', () => {
+    const editing: SettingsScreen = { selected: 0, editing: { text: '', ruleShown: false } };
+    const typed = press(editing, SETTINGS, type('Zoë'));
+    expect(typed.screen.editing).toEqual({ text: 'Zo', ruleShown: true });
+    expect(press(typed.screen, SETTINGS, type(' ')).screen.editing).toEqual({ text: 'Zo ', ruleShown: false });
+    const full = press(editing, SETTINGS, type('abcdefghijkl'));
+    expect(full.screen.editing?.ruleShown).toBe(false);
+    expect(settingsKey(full.screen, SETTINGS, { char: 'm' }).screen.editing).toEqual({ text: 'abcdefghijkl', ruleShown: true });
+  });
+
+  it('takes a paste as typed characters, the rule shown when any was dropped', () => {
+    const editing: SettingsScreen = { selected: 0, editing: { text: '', ruleShown: false } };
+    expect(settingsPaste(editing, SETTINGS, 'Zoë Ünal')).toEqual({ selected: 0, editing: { text: 'Zo nal', ruleShown: true } });
+    expect(settingsPaste(editing, SETTINGS, 'Speedy 7')).toEqual({ selected: 0, editing: { text: 'Speedy 7', ruleShown: false } });
+    expect(settingsPaste({ selected: 0, editing: { text: 'ab', ruleShown: true } }, SETTINGS, 'c')?.editing).toEqual({ text: 'abc', ruleShown: false });
+    expect(settingsPaste(editing, SETTINGS, 'a very long nickname')?.editing).toEqual({ text: 'a very long ', ruleShown: true });
+    expect(settingsPaste(editing, SETTINGS, '')).toBe(editing);
+    expect(settingsPaste(editing, SETTINGS, 'Speedy\n')?.editing).toEqual({ text: 'Speedy', ruleShown: false });
+    expect(settingsPaste(editing, SETTINGS, 'Speedy\r\n\r\n')?.editing).toEqual({ text: 'Speedy', ruleShown: false });
+    expect(settingsPaste(editing, SETTINGS, 'Spe\nedy')?.editing).toEqual({ text: 'Speedy', ruleShown: true });
+    expect(settingsPaste(editing, SETTINGS, 'Speedy\n ')?.editing).toEqual({ text: 'Speedy ', ruleShown: true });
+    expect(settingsPaste(editing, SETTINGS, `${'!'.repeat(PASTE_MAX)}abc`)?.editing).toEqual({ text: '', ruleShown: true });
+    for (const text of [null, undefined, 7, {}, '\ud83d', 'x'.repeat(1_000_000)]) expect(() => settingsPaste(editing, SETTINGS, text)).not.toThrow();
+  });
+
+  it('leaves a paste to the browser when no nickname is typed', () => {
+    expect(settingsPaste(on('nickname'), SETTINGS, 'Speedy')).toBeNull();
+    expect(settingsPaste(on('volume'), SETTINGS, 'Speedy')).toBeNull();
+  });
+
+  it('lets held keys repeat for typing, moving and stepping, not for Enter, Esc or switching mute or fullscreen', () => {
+    expect(settingsKeyRepeats(on('volume'), 'right')).toBe(true);
+    expect(settingsKeyRepeats(on('glyphSize'), 'left')).toBe(true);
+    expect(settingsKeyRepeats(on('mute'), 'up')).toBe(true);
+    expect(settingsKeyRepeats(on('mute'), 'right')).toBe(false);
+    expect(settingsKeyRepeats(on('fullscreen'), 'left')).toBe(false);
+    expect(settingsKeyRepeats(on('volume'), 'enter')).toBe(false);
+    expect(settingsKeyRepeats(on('volume'), 'escape')).toBe(false);
+    const editing: SettingsScreen = { selected: row('fullscreen'), editing: { text: 'ab', ruleShown: false } };
+    expect(settingsKeyRepeats(editing, { char: 'x' })).toBe(true);
+    expect(settingsKeyRepeats(editing, 'backspace')).toBe(true);
+    expect(settingsKeyRepeats(editing, 'enter')).toBe(false);
+  });
+
   it('refuses a name too short after trimming, with the hint until the next change', () => {
-    const editing: SettingsScreen = { selected: 0, editing: { text: '', tooShort: false } };
+    const editing: SettingsScreen = { selected: 0, editing: { text: '', ruleShown: false } };
     const short = press(editing, SETTINGS, [...type(' ab  '), 'enter']);
-    expect(short.screen.editing).toEqual({ text: ' ab  ', tooShort: true });
+    expect(short.screen.editing).toEqual({ text: ' ab  ', ruleShown: true });
     expect(short.settings.nickname).toBe('anon');
-    expect(settingsKey(short.screen, short.settings, 'backspace').screen.editing?.tooShort).toBe(false);
-    expect(settingsKey(short.screen, short.settings, { char: 'c' }).screen.editing?.tooShort).toBe(false);
+    expect(settingsKey(short.screen, short.settings, 'backspace').screen.editing?.ruleShown).toBe(false);
+    expect(settingsKey(short.screen, short.settings, { char: 'c' }).screen.editing?.ruleShown).toBe(false);
   });
 
   it('saves the name trimmed with single spaces', () => {
-    const editing: SettingsScreen = { selected: 0, editing: { text: '', tooShort: false } };
+    const editing: SettingsScreen = { selected: 0, editing: { text: '', ruleShown: false } };
     expect(press(editing, SETTINGS, [...type(' Fast   Lane '), 'enter']).settings.nickname).toBe('Fast Lane');
   });
 
   it('cancels typing on Escape, keeping the old name and the screen', () => {
-    const editing: SettingsScreen = { selected: 0, editing: { text: 'new', tooShort: false } };
+    const editing: SettingsScreen = { selected: 0, editing: { text: 'new', ruleShown: false } };
     const result = settingsKey(editing, SETTINGS, 'escape');
     expect(result.leave).toBe(false);
     expect(result.screen).toEqual(on('nickname'));
@@ -154,7 +201,7 @@ describe('modifier keys', () => {
 describe('settings values and clicks', () => {
   it('shows each value', () => {
     expect(settingsValue('nickname', SETTINGS, false, null)).toBe('anon');
-    expect(settingsValue('nickname', SETTINGS, false, { text: 'Spe', tooShort: false })).toBe('Spe_');
+    expect(settingsValue('nickname', SETTINGS, false, { text: 'Spe', ruleShown: false })).toBe('Spe_');
     expect(settingsValue('volume', SETTINGS, false, null)).toBe('[########--]');
     expect(settingsValue('mute', { ...SETTINGS, muted: true }, false, null)).toBe('on');
     expect(settingsValue('glyphSize', SETTINGS, false, null)).toBe('<  6 >');
@@ -170,7 +217,7 @@ describe('settings values and clicks', () => {
     const same = on('mute');
     expect(selectSettingsRow(same, row('mute'))).toBe(same);
     for (const bad of [-1, SETTINGS_ROWS.length, 1.5]) expect(selectSettingsRow(same, bad)).toBe(same);
-    const editing: SettingsScreen = { selected: 0, editing: { text: 'x', tooShort: false } };
+    const editing: SettingsScreen = { selected: 0, editing: { text: 'x', ruleShown: false } };
     expect(selectSettingsRow(editing, 2)).toBe(editing);
   });
 
@@ -190,11 +237,11 @@ describe('settings values and clicks', () => {
     expect(settingsClick(on('nickname'), SETTINGS, row('glyphSize'), 2).settings.cellWidth).toBe(6);
     expect(settingsClick(on('nickname'), SETTINGS, row('mute'), -3).settings.muted).toBe(true);
     expect(settingsClick(on('nickname'), SETTINGS, row('fullscreen'), 0).toggleFullscreen).toBe(true);
-    expect(settingsClick(on('volume'), SETTINGS, row('nickname'), 1).screen.editing).toEqual({ text: 'anon', tooShort: false });
+    expect(settingsClick(on('volume'), SETTINGS, row('nickname'), 1).screen.editing).toEqual({ text: 'anon', ruleShown: false });
   });
 
   it('ignores clicks while typing', () => {
-    const editing: SettingsScreen = { selected: 0, editing: { text: 'abc', tooShort: false } };
+    const editing: SettingsScreen = { selected: 0, editing: { text: 'abc', ruleShown: false } };
     const result = settingsClick(editing, SETTINGS, row('mute'), 0);
     expect(result.screen).toBe(editing);
     expect(result.settings).toBe(SETTINGS);

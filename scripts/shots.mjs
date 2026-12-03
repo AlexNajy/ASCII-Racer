@@ -29,7 +29,8 @@ const EYE = 1.2;
 // entry: the menu entry selected (0 is the first), with state 'results' the finish screen's option, 'dailyresults'
 // its entry (0 share, 1 menu), 'settings', 'garage' and 'createlobby' the row.
 // edit: with state 'settings', the nickname being typed; with 'createlobby', the seed's digits; with 'joinlobby', the code.
-// joinstatus: with 'joinlobby', the status line (joining, notFound, full, versionMismatch, unavailable, closed, lost).
+// joinstatus: with 'joinlobby', the status line (short, joining, notFound, full, versionMismatch, unavailable, closed, lost).
+// rule: with 'settings' and edit, the nickname's rule shown, as after a dropped character.
 // members: with 'lobby', a made-up lobby of that many players (the player hosting; guest: true, a guest).
 // lobbyrace: with 'lobby', a held lobby race (src/dev/sampleRace.ts): 'countdown' and 'racing' that many ticks in,
 // 'watching' the player arriving after the start, 'ended' the results board that many ticks after the host's end;
@@ -79,6 +80,7 @@ const SHOTS = [
   { name: 'state-results', camera: null, mode: 'glyphs', tick: 600, gate: 10, state: 'results' },
   { name: 'settings', camera: null, mode: 'glyphs', tick: 5400, state: 'settings' },
   { name: 'settings-edit', camera: null, mode: 'glyphs', tick: 5400, state: 'settings', edit: 'Speedy 7' },
+  { name: 'settings-edit-rule', camera: null, mode: 'glyphs', tick: 5400, state: 'settings', edit: 'Zo nal', rule: true },
   // The garage's car turns left once every 960 ticks, from facing away at 0: 120 shows its back and left side, 240
   // its left side, 360 its front and left side, 720 its right side, 840 its back and right side.
   { name: 'garage', camera: null, mode: 'glyphs', tick: 120, state: 'garage' },
@@ -99,6 +101,7 @@ const SHOTS = [
   { name: 'lobby-large-city', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', blocks: 10, drive: true },
   { name: 'lobby-small-city', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', blocks: 6, drive: true },
   { name: 'join-lobby', camera: null, mode: 'glyphs', tick: 5400, state: 'joinlobby', edit: 'SHW2' },
+  { name: 'join-lobby-short', camera: null, mode: 'glyphs', tick: 5400, state: 'joinlobby', edit: 'SHW2', joinstatus: 'short' },
   { name: 'join-lobby-joining', camera: null, mode: 'glyphs', tick: 5400, state: 'joinlobby', edit: 'SHW242', joinstatus: 'joining' },
   { name: 'join-lobby-closed', camera: null, mode: 'glyphs', tick: 5400, state: 'joinlobby', edit: 'SHW242', joinstatus: 'closed' },
   { name: 'join-lobby-lost', camera: null, mode: 'glyphs', tick: 5400, state: 'joinlobby', edit: 'SHW242', joinstatus: 'lost' },
@@ -119,6 +122,7 @@ const SHOTS = [
   { name: 'lobby-race-board', camera: null, mode: 'glyphs', tick: 400, state: 'lobby', members: 5, lobbyrace: 'ended' },
   { name: 'lobby-race-board-guest', camera: null, mode: 'glyphs', tick: 400, state: 'lobby', members: 5, guest: true, lobbyrace: 'ended' },
   { name: 'lobby-race-board-small', camera: null, mode: 'glyphs', tick: 400, state: 'lobby', members: 8, lobbyrace: 'ended', viewport: [800, 500] },
+  { name: 'lobby-race-board-1280', camera: null, mode: 'glyphs', tick: 400, state: 'lobby', members: 8, lobbyrace: 'ended', cell: 10, viewport: [1280, 720] },
   { name: 'lobby-race-board-glyph16', camera: null, mode: 'glyphs', tick: 400, state: 'lobby', members: 8, lobbyrace: 'ended', cell: 16, viewport: [640, 400] },
   { name: 'lobby-settings', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', members: 5, lobbyedit: true, entry: 5 },
   { name: 'loading', camera: null, mode: 'glyphs', tick: 300, state: 'loading' },
@@ -215,6 +219,7 @@ try {
     if (shot.entry !== undefined) query.set('entry', String(shot.entry));
     if (shot.edit !== undefined) query.set('edit', shot.edit);
     if (shot.joinstatus) query.set('joinstatus', shot.joinstatus);
+    if (shot.rule) query.set('rule', '1');
     if (shot.members !== undefined) query.set('members', String(shot.members));
     if (shot.guest) query.set('guest', '1');
     if (shot.lobbyrace) query.set('lobbyrace', shot.lobbyrace);

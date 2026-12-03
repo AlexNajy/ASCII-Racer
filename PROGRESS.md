@@ -838,3 +838,18 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
 - Left for a later round (`docs/improvements.md`): a guest whose link slows down while it has a hole every 2 s or less never raises its lead (far better than before, when it was held for 30 s); two edges that cost up to a second.
 - Decision in `SPEC.md`. Next: screens that don't do what the player did.
 
+## 2026-12-03: step 22, screens that don't do what the player did
+
+- Built by a builder (opus), each part first as a failing test, each shown in real Chrome on the production build against a build of the commit before.
+  - The lobby's results board: full, then compact, is tried along the top from the centre one column at a time to the right, then the line, then nothing (`hud.ts`). Not "lower down" as the roadmap entry said: where the top centre is taken it is the minimap reaching up from the bottom left, so lower is worse. Over 2106 swept layouts after a race: full 739 → 921, compact 218 → 77, one line 96 → 55; none smaller.
+  - The double-click: `ClickRun` and `clickAction` (`app/shownScreen.ts`). A later click of one quick run acts only on the screen the run began on. On the old build a double-click on the finish screen's `menu` ended in the garage, one on `create lobby` selected its fifth row.
+  - Held keys: `F` once per press (54 fullscreen changes in 2 s before, 1 now); the dev menu's backquote and the settings' mute and fullscreen rows had the same defect.
+  - Paste (`paste` event, no input element): the code, the nickname and the seed being typed take pasted text through their typing rules, 64 characters read at most. `abc-def` gives `ABC DEF`.
+  - Texts: `a code has 6 characters` on a short code; the nickname's rule line as soon as a character is dropped.
+- Review: `fix`, small. The second click of a double-click on `daily`, `unlimited` and the host's `apply` still captured the mouse on the screen the first click opened (as the old build did; the sub-step said it must not). Repaired by the same builder and checked by the lead in the code: the run's rule now comes before the capture. Also from the review: one stale sentence in `docs/lobbies.md`, and the layout sweep now holds the lobby panel and the banner to "never smaller" too (they improved in 44 of 6318 layouts, since a board moved right no longer blocks the panel). The lead's addition: a line break at the end of a paste is left out, so a copied line doesn't show the nickname rule.
+- What the review settled: the board is only ever drawn after a race has ended, so the sweep's "race running" layouts (414 more full boards) are ones play never shows; no pin in `banner.test.ts` got weaker (the no-race pins now name the board's rectangle); untrusted clipboard content (none, HTML only, a file, 5 MB, control characters) never throws.
+- Shots: 87 (three new: `join-lobby-short`, `settings-edit-rule`, `lobby-race-board-1280`); `lobby-race-board-small` changed as meant (compact board at the top centre → full board right of the panel); the other 83 byte-identical. All four looked at by the lead.
+- Checked: `npm run backend:test` green for the builder (twice) and the reviewer; `npm run check` by the lead (1387 tests).
+- Not checked: paste in Safari (`docs/improvements.md`).
+- Decision in `SPEC.md`. Next: every tick and every frame scans every collider.
+

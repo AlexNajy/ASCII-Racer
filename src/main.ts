@@ -47,7 +47,7 @@ import { browserBackend } from './app/dailyBackendBrowser.ts';
 import { lobbyTransport } from './app/lobbyChannelBrowser.ts';
 import { peerIdFrom } from './app/lobbyMember.ts';
 import { GUEST_ENDS, LobbySession, lobbyNetHost, type GuestStatus, type LobbyStatus, type LobbyView } from './app/lobbySession.ts';
-import { joinLobbyKey, type JoinLobbyChange } from './app/joinLobbyMenu.ts';
+import { joinLobbyKey, joinLobbyPaste, type JoinLobbyChange } from './app/joinLobbyMenu.ts';
 import { sampleCars, sampleLinks, sampleLobby, samplePeer } from './dev/sampleLobby.ts';
 import { sampleRace } from './dev/sampleRace.ts';
 import { type BoardRow, LobbyResults, NameMemory, OwnRaceView, ownRaceEvent, raceActive, raceLine, RaceStarts } from './app/lobbyRaceScreen.ts';
@@ -105,6 +105,7 @@ import {
 import {
   createLobbyClick,
   createLobbyKey,
+  createLobbyPaste,
   createLobbyScreen,
   applyLobbyScreen,
   lobbySettingsOf,
@@ -119,8 +120,8 @@ import { cycleChoice, GARAGE_ROWS, garageClick, type GarageChange } from './app/
 import { pointerCell } from './app/pointer.ts';
 import { deadReason, isOwnScriptError, showDeadPage, type DeadReason } from './app/deadPage.ts';
 import { DEFAULT_PLAYER_SETTINGS, loadSettings, saveSettings, serialiseSettings, type PlayerSettings } from './app/settings.ts';
-import { modifiedKeyOutcome, settingsClick, settingsKey, settingsKeyFromEvent, type SettingsChange } from './app/settingsMenu.ts';
-import { asksQuestion, drawnScreen, ENTER_CODES, screenDrawn } from './app/shownScreen.ts';
+import { modifiedKeyOutcome, settingsClick, settingsKey, settingsKeyFromEvent, settingsKeyRepeats, settingsPaste, type SettingsChange } from './app/settingsMenu.ts';
+import { asksQuestion, clickAction, ClickRun, drawnScreen, ENTER_CODES, screenDrawn, screenOf } from './app/shownScreen.ts';
 import {
   isFullscreen,
   takeMouseMovement,
@@ -987,7 +988,7 @@ if (urlParams.state === 'race' || urlParams.state === 'results') {
   }
   world.carSettings = carSettingsFor(gameState, carSettings);
 } else if (urlParams.state === 'settings') {
-  const editing = urlParams.edit === null ? null : { text: urlParams.edit, tooShort: false };
+  const editing = urlParams.edit === null ? null : { text: urlParams.edit, ruleShown: urlParams.rule };
   gameState = { kind: 'settings', selected: urlParams.entry ?? 0, editing };
 } else if (urlParams.state === 'garage') {
   gameState = selectEntry(GARAGE, urlParams.entry ?? 0);
@@ -1571,9 +1572,11 @@ canvas.addEventListener('mousemove', (event) => {
   else changeState(selectEntry(gameState, entry));
 });
 // The one click path: in the menu, the finish screen and the settings a click picks an entry and never captures the
-// pointer; elsewhere it captures it.
+// pointer; elsewhere it captures it. The later clicks of a double-click act only on the screen it began on.
+const clickRun = new ClickRun();
 trackMouse(canvas, (event) => {
-  if (!listShown()) return !hasList(gameState);
+  const action = clickAction(clickRun.acts(event.detail, screenOf(gameState)), listShown(), hasList(gameState));
+  if (action !== 'list') return action === 'capture';
   if (gameState.kind === 'joinLobby' || !onScreen()) return false;
   if (gameState.kind === 'settings') {
     const setting = settingUnder(event);
@@ -1775,13 +1778,34 @@ window.addEventListener(
     if (!editing && !key) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (!key || (event.repeat && (key === 'enter' || key === 'escape')) || (key === 'enter' && !onScreen())) return;
+    if (!key || (key === 'enter' && !onScreen())) return;
+    // Held keys repeat typing, moving and stepping, never Enter, Esc or a switch.
+    if (event.repeat && !(gameState.kind === 'settings' ? settingsKeyRepeats(gameState, key) : key !== 'enter' && key !== 'escape')) return;
     if (gameState.kind === 'joinLobby') applyJoinLobbyChange(joinLobbyKey(gameState, key));
     else if (createScreen) applyCreateLobbyChange(createLobbyKey(createScreen, key));
     else if (gameState.kind === 'settings') applySettingsChange(settingsKey(gameState, shownPlayerSettings(), key));
   },
   { capture: true },
 );
+// A paste (Cmd or Ctrl+V, or the browser's menu) goes into the field being typed, as typed characters: the code on
+// the join screen, the seed or the nickname being typed. Anywhere else it is the browser's.
+window.addEventListener('paste', (event) => {
+  if (!listShown() || devMenu.isOpen()) return;
+  let text: string;
+  try {
+    text = event.clipboardData?.getData('text/plain') ?? '';
+  } catch {
+    text = '';
+  }
+  const createScreen = createScreenShown(gameState);
+  const createChange = createScreen && createLobbyPaste(createScreen, text);
+  const settingsScreen = gameState.kind === 'settings' ? settingsPaste(gameState, shownPlayerSettings(), text) : null;
+  if (gameState.kind === 'joinLobby') changeState({ ...gameState, ...joinLobbyPaste(gameState, text) });
+  else if (createChange) applyCreateLobbyChange(createChange);
+  else if (gameState.kind === 'settings' && settingsScreen) changeState({ ...gameState, ...settingsScreen });
+  else return;
+  event.preventDefault();
+});
 // The inputs of the race being driven, one per tick it reads them.
 const recorder = new InputRecorder();
 let recordedRace: Race | null = null;

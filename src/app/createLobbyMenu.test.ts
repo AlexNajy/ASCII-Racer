@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createLobbyClick,
   createLobbyKey,
+  createLobbyPaste,
   createLobbyScreen,
   cycleLobbyChoice,
   DEFAULT_LOBBY_DRAFT,
@@ -138,5 +139,18 @@ describe('create lobby screen', () => {
 
   it('turns a draft and a seed into lobby settings', () => {
     expect(lobbySettingsOf(DEFAULT_LOBBY_DRAFT, 12)).toEqual({ seed: 12, size: 'medium', downtown: 'medium', avenues: 'some', routeLength: 'medium' });
+  });
+});
+
+describe('a paste on the create lobby screen', () => {
+  it('types its digits into the seed being typed, up to seven, and is the browser\'s when no seed is typed', () => {
+    const seedRow = createLobbyScreen(DEFAULT_LOBBY_DRAFT, LOBBY_ROWS.indexOf('seed'));
+    expect(createLobbyPaste(seedRow, '123')).toBeNull();
+    const typing = createLobbyKey(seedRow, 'enter').screen;
+    const pasted = createLobbyPaste(typing, ' 48-213 \n')!;
+    expect(pasted.screen.editing).toEqual({ text: '48213', invalid: false });
+    expect([pasted.leave, pasted.create]).toEqual([false, false]);
+    expect(createLobbyPaste(typing, '1234567890')!.screen.editing?.text).toBe('1234567');
+    for (const text of [null, 5, '', 'x'.repeat(100_000)]) expect(createLobbyPaste(typing, text)!.screen.editing?.text).toBe('');
   });
 });

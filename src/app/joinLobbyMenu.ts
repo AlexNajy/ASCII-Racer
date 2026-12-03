@@ -1,12 +1,13 @@
 import { LOBBY_CODE_ALPHABET, LOBBY_CODE_LENGTH } from '../game/lobbyCode.ts';
-import type { SettingsKey } from './settingsMenu.ts';
+import { typePasted, type SettingsKey } from './settingsMenu.ts';
 
 // The join lobby screen: a code typed straight in and a status line. Pure: main.ts starts the join when told to.
 
-export type JoinStatus = 'joining' | 'notFound' | 'full' | 'versionMismatch' | 'unavailable' | 'closed' | 'lost';
-export const JOIN_STATUSES: readonly JoinStatus[] = ['joining', 'notFound', 'full', 'versionMismatch', 'unavailable', 'closed', 'lost'];
+export type JoinStatus = 'short' | 'joining' | 'notFound' | 'full' | 'versionMismatch' | 'unavailable' | 'closed' | 'lost';
+export const JOIN_STATUSES: readonly JoinStatus[] = ['short', 'joining', 'notFound', 'full', 'versionMismatch', 'unavailable', 'closed', 'lost'];
 
 export const JOIN_STATUS_TEXT: Record<JoinStatus, string> = {
+  short: `a code has ${LOBBY_CODE_LENGTH} characters`,
   joining: 'joining...',
   notFound: 'no lobby with that code',
   full: 'lobby full',
@@ -60,6 +61,12 @@ export function joinLobbyKey(screen: JoinLobbyScreen, key: SettingsKey): JoinLob
     return change({ code: screen.code + char, status: null });
   }
   if (key === 'backspace') return screen.code === '' ? change(screen) : change({ code: screen.code.slice(0, -1), status: null });
-  if (key === 'enter' && screen.code.length === LOBBY_CODE_LENGTH) return change({ ...screen, status: 'joining' }, { join: screen.code });
+  if (key === 'enter') return screen.code.length === LOBBY_CODE_LENGTH ? change({ ...screen, status: 'joining' }, { join: screen.code }) : change({ ...screen, status: 'short' });
   return change(screen);
+}
+
+// A paste: its characters as if typed, so `abc-def` and `ABC DEF` give the code; of a longer text the first code
+// characters (up to the code's length) in order. Never joins.
+export function joinLobbyPaste(screen: JoinLobbyScreen, text: unknown): JoinLobbyScreen {
+  return typePasted(screen, text, (typed, key) => joinLobbyKey(typed, key).screen);
 }
