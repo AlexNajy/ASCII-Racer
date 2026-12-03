@@ -89,6 +89,7 @@ export interface ContextLike {
   readonly destination: NodeLike;
   readonly listener: ListenerLike;
   resume(): Promise<void>;
+  close(): Promise<void>;
   createGain(): GainLike;
   createDynamicsCompressor(): CompressorLike;
   createAnalyser(): AnalyserLike;
@@ -161,6 +162,8 @@ export interface Audio {
   blip(): void;
   // While the tab is hidden the frame loop stops, so continuous sounds would hold their last note: the master fades out.
   setHidden(hidden: boolean): void;
+  // For good, on a page that can't draw any more: the context closes and no gesture starts it again.
+  stop(): void;
   stats(): AudioStats;
   // The analyser's last window, for headless checks (audio=debug); null before a context exists.
   waveform(): { sampleRate: number; samples: number[] } | null;
@@ -273,6 +276,10 @@ export function createAudio(makeContext: (() => ContextLike) | null, tuning: Aud
       if (next === hidden) return;
       hidden = next;
       if (ctx && master) master.gain.setTargetAtTime(targetGain(), ctx.currentTime, HIDE_SECONDS);
+    },
+    stop() {
+      failed = true;
+      ctx?.close().catch(() => {});
     },
     waveform() {
       if (!ctx || !analyser) return null;

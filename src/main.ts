@@ -117,6 +117,7 @@ import { defaultLobbySettings, DEFAULT_LOBBY_CHOICES, lobbyCitySettings, LOBBY_B
 import { randomLobbyCode } from './game/lobbyCode.ts';
 import { cycleChoice, GARAGE_ROWS, garageClick, type GarageChange } from './app/garageMenu.ts';
 import { pointerCell } from './app/pointer.ts';
+import { deadReason, isOwnScriptError, showDeadPage, type DeadReason } from './app/deadPage.ts';
 import { DEFAULT_PLAYER_SETTINGS, loadSettings, saveSettings, serialiseSettings, type PlayerSettings } from './app/settings.ts';
 import { modifiedKeyOutcome, settingsClick, settingsKey, settingsKeyFromEvent, type SettingsChange } from './app/settingsMenu.ts';
 import { asksQuestion, drawnScreen, ENTER_CODES, screenDrawn } from './app/shownScreen.ts';
@@ -141,6 +142,7 @@ import { identity, multiply, normalize, perspective, rotationY, translation, typ
 import { viewMatrix, type Camera } from './render/camera.ts';
 import { flightPath, flightPose } from './render/menuFlight.ts';
 import { createGlyphAtlas } from './render/glyphs.ts';
+import { cellGrid } from './render/cellGrid.ts';
 import { createHudTexture, uploadHud } from './hud/hudTexture.ts';
 import { drawHud, END_RACE_QUESTION, GIVE_UP_QUESTION, giveUpShown, type Rect as HudRect } from './hud/hud.ts';
 import { routeGuidance } from './hud/guidance.ts';
@@ -191,7 +193,34 @@ import particleFragmentSource from './shaders/particle.frag.glsl?raw';
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const gl = canvas.getContext('webgl2', { antialias: false });
-if (!gl) throw new Error('WebGL2 not supported');
+// A page that can't draw shows its line and stops for good: no frames, no simulation, no input, no sound, no lobby.
+// A lost context is not restored. The console keeps the real error.
+let dead = false;
+let started = false; // the frame loop runs: a throw in it costs that frame only
+let stopGame = () => {};
+function die(reason: DeadReason) {
+  if (dead) return;
+  dead = true;
+  showDeadPage(reason);
+  try {
+    document.exitPointerLock?.();
+  } catch {
+    // The line is up either way.
+  }
+  stopGame();
+}
+window.addEventListener('error', (event) => {
+  if (!started && isOwnScriptError(event.filename, location.origin)) die(deadReason({ webgl2: !!gl, contextLost: gl?.isContextLost() ?? false }));
+});
+// First in the capture phase on window, so no handler of the game sees input on a dead page.
+for (const type of ['keydown', 'keyup', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'mousemove', 'wheel']) {
+  window.addEventListener(type, (event) => dead && event.stopImmediatePropagation(), { capture: true });
+}
+canvas.addEventListener('webglcontextlost', () => die('lost'));
+if (!gl) {
+  die('noWebGL2');
+  throw new Error('WebGL2 not supported');
+}
 
 const program = createProgram(gl, vertexSource, fragmentSource);
 const modelViewLocation = gl.getUniformLocation(program, 'u_modelView');
@@ -651,6 +680,19 @@ const audio = createAudio(urlParams.shot ? null : browserContextFactory(), audio
 audio.setLevels(playerSettings.volume, playerSettings.muted);
 if (!urlParams.shot) installGestureStart(window, audio);
 installVisibility(document, audio);
+stopGame = () => {
+  try {
+    audio.stop();
+  } catch {
+    // The lobby is left all the same.
+  }
+  try {
+    leaveLobby();
+  } catch {
+    // The page is dead either way.
+  }
+};
+if (dead) stopGame();
 const engine = createEngine(audio, audioTuning);
 const screech = createScreech(audio, audioTuning);
 const thuds = createThuds(audio, audioTuning);
@@ -752,8 +794,11 @@ const settings: DevSettings = {
   coverageDimming: 0.5,
 };
 
-const dpr = window.devicePixelRatio || 1;
-const CELL_ASPECT = 1.75;
+// Read again on every resize and whenever it changes (a zoom, a move to another screen); the canvas, cells, atlas,
+// text grid and mouse follow.
+let pixelRatio = window.devicePixelRatio || 1;
+// The largest side a texture (the atlas) or renderbuffer (the scene's samples) may have.
+const MAX_GPU_SIZE = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE) as number, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number);
 // The scene is drawn into `scene` with `supersample` × `supersample` samples per cell, then resolved into `cells`,
 // one pixel per cell, which the ASCII pass reads.
 const scene = createRenderTarget(gl);
@@ -769,28 +814,50 @@ const TEXT_ROW = GLYPH_RAMPS.length;
 const hud = new TextGrid();
 const hudTexture = createHudTexture(gl);
 
-function buildCells() {
-  cellWidth = Math.round(settings.cellWidth * dpr);
-  cellHeight = Math.round(settings.cellWidth * CELL_ASPECT * dpr);
-  gl!.deleteTexture(glyphAtlas);
-  glyphAtlas = createGlyphAtlas(gl!, ATLAS_ROWS, cellWidth, cellHeight);
-}
-
+// Sizes the canvas, cells, render targets and text grid; the atlas is rebuilt when the cell size changed.
 function resize() {
-  canvas.width = Math.floor(canvas.clientWidth * dpr);
-  canvas.height = Math.floor(canvas.clientHeight * dpr);
-  const columns = Math.ceil(canvas.width / cellWidth);
-  const rows = Math.ceil(canvas.height / cellHeight);
-  resizeRenderTarget(gl!, cells, columns, rows);
-  resizeRenderTarget(gl!, scene, columns * settings.supersample, rows * settings.supersample);
+  if (dead) return;
+  pixelRatio = window.devicePixelRatio || 1;
+  const grid = cellGrid({
+    cssWidth: canvas.clientWidth,
+    cssHeight: canvas.clientHeight,
+    pixelRatio,
+    glyphSize: settings.cellWidth,
+    supersample: settings.supersample,
+    atlasColumns: ATLAS_COLUMNS,
+    atlasRows: ATLAS_ROWS.length,
+    maxSize: MAX_GPU_SIZE,
+  });
+  canvas.width = grid.canvasWidth;
+  canvas.height = grid.canvasHeight;
+  if (!glyphAtlas || grid.cellWidth !== cellWidth || grid.cellHeight !== cellHeight) {
+    cellWidth = grid.cellWidth;
+    cellHeight = grid.cellHeight;
+    gl!.deleteTexture(glyphAtlas);
+    glyphAtlas = createGlyphAtlas(gl!, ATLAS_ROWS, cellWidth, cellHeight);
+  }
+  resizeRenderTarget(gl!, cells, grid.columns, grid.rows);
+  resizeRenderTarget(gl!, scene, grid.columns * settings.supersample, grid.rows * settings.supersample);
   // Only whole cells, so nothing written is cut off at the right or top edge.
-  hud.resize(Math.floor(canvas.width / cellWidth), Math.floor(canvas.height / cellHeight));
+  hud.resize(grid.textColumns, grid.textRows);
   if (urlParams.hud === 'test') drawTestCard(hud);
 }
 
-buildCells();
+// A move between screens of the same CSS size fires no resize: a query for the current ratio says when it changes.
+function watchPixelRatio() {
+  matchMedia(`(resolution: ${pixelRatio}dppx)`).addEventListener(
+    'change',
+    () => {
+      resize();
+      watchPixelRatio();
+    },
+    { once: true },
+  );
+}
+
 resize();
 window.addEventListener('resize', resize);
+watchPixelRatio();
 
 const background: Vec3 = [0, 0, 0];
 
@@ -1252,7 +1319,6 @@ const devMenu = createDevMenu(
   skySettings,
   SCATTER_SETTINGS,
   (setting) => {
-    if (setting === 'cellWidth') buildCells();
     if (setting === 'cellWidth' || setting === 'supersample') resize();
     if (setting === 'cellWidth') storePlayerSettings(shownPlayerSettings());
   },
@@ -1452,7 +1518,7 @@ trackKeyPress('ArrowDown', () => moveMenuSelection(1));
 trackKeyPress('KeyS', () => moveMenuSelection(1));
 function cellUnder(event: MouseEvent) {
   return pointerCell(event.offsetX, event.offsetY, {
-    pixelRatio: dpr,
+    pixelRatio,
     cellWidth,
     cellHeight,
     canvasHeight: canvas.height,
@@ -1594,7 +1660,6 @@ function applySettingsChange({ screen, settings: next, toggleFullscreen: fullscr
   if (fullscreen) toggleFullscreen(document.body);
   if (next.cellWidth !== settings.cellWidth) {
     settings.cellWidth = next.cellWidth;
-    buildCells();
     resize();
     devMenu.refresh('cellWidth');
   }
@@ -1776,6 +1841,7 @@ const NEAR_PLANE = 0.5;
 let previousTimeMs = performance.now();
 
 function frame(timeMs: number) {
+  if (dead) return;
   probe?.begin();
   drawFrame(timeMs);
   probe?.end();
@@ -2122,4 +2188,5 @@ function drawFrame(timeMs: number) {
   asciiPasses(view, world.tick, crtImage);
   probe?.lap('ascii');
 }
+started = true;
 requestAnimationFrame(frame);
