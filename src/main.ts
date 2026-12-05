@@ -664,6 +664,8 @@ if (lobbyMeshDebug) {
     lobbyHudText: () =>
       Array.from({ length: hud.rows }, (_, row) => Array.from({ length: hud.columns }, (_, column) => String.fromCharCode(hud.get(column, row)!.code || 32)).join('')),
     lobbyMeshDebug: debug,
+    // The signed-in player of the daily, for scripts that check the server's rows.
+    lobbyDailyUser: () => backendBrowser?.userId() ?? null,
     lobbyNetDebug: {
       hashAt: (tick: number) => lobbyLink?.hashes.get(tick) ?? null,
       setLoss: (share: number) => (lobbyNetFaults!.loss = share),

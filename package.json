@@ -13,7 +13,7 @@
     "perf": "node scripts/perf.mjs",
     "preview-image": "node scripts/preview.mjs",
     "drive": "node --disable-warning=ExperimentalWarning scripts/drive.ts",
-    "backend:start": "supabase start",
+    "backend:start": "node scripts/backend.mjs start",
     "backend:test": "node scripts/backend.mjs",
     "backend:stop": "node scripts/backend.mjs stop"
   },

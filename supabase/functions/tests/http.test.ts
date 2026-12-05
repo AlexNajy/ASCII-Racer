@@ -55,7 +55,7 @@ Deno.test('only POST', async () => {
   assertEquals(calls, { verified: [], handled: [] });
 });
 
-Deno.test('a body over the cap is refused before anything else', async () => {
+Deno.test('a body over the cap is refused before the handler, a declared one before the token is verified', async () => {
   const { calls, handler } = setup();
   assertEquals(await answer(await handler(post('x'.repeat(MAX_BODY + 1)))), [413, { error: 'bodyTooLarge' }]);
   const stream = new ReadableStream<Uint8Array>({
@@ -65,7 +65,43 @@ Deno.test('a body over the cap is refused before anything else', async () => {
     },
   });
   assertEquals(await answer(await handler(post(stream))), [413, { error: 'bodyTooLarge' }]);
-  assertEquals(calls, { verified: [], handled: [] });
+  assertEquals(calls, { verified: [TOKEN, TOKEN], handled: [] });
+  const body = untouchable();
+  const declared = post(body.stream, { Authorization: `Bearer ${TOKEN}`, 'content-length': String(MAX_BODY + 1) });
+  assertEquals(await answer(await handler(declared)), [413, { error: 'bodyTooLarge' }]);
+  assertEquals(calls, { verified: [TOKEN, TOKEN], handled: [] });
+  assertEquals(body.pulls, 0);
+});
+
+// A body that throws if it is ever read, and counts the reads.
+function untouchable(): { stream: ReadableStream<Uint8Array>; pulls: number } {
+  const body = {
+    pulls: 0,
+    stream: new ReadableStream<Uint8Array>({
+      pull() {
+        body.pulls++;
+        throw new Error('the body was read');
+      },
+    }, { highWaterMark: 0 }), // no read ahead: pulled only when something reads it
+  };
+  return body;
+}
+
+Deno.test('no token, a malformed one or one refused: answered without reading a byte of the body', async () => {
+  const headers: Record<string, string>[] = [{}, { Authorization: TOKEN }, { Authorization: 'Bearer ' }, { Authorization: 'Bearer forged.token.here' }];
+  for (const header of headers) {
+    const { calls, handler } = setup();
+    const body = untouchable();
+    assertEquals(await answer(await handler(post(body.stream, header))), [401, { error: 'unauthorized' }], JSON.stringify(header));
+    assertEquals(body.pulls, 0, JSON.stringify(header));
+    assertEquals(calls.handled, []);
+  }
+  const never = new ReadableStream<Uint8Array>({ pull: () => new Promise<void>(() => {}) }, { highWaterMark: 0 });
+  assertEquals(await answer(await setup().handler(post(never, {}))), [401, { error: 'unauthorized' }]);
+  const down = setup(() => Promise.reject(new AuthUnavailable('down')));
+  const body = untouchable();
+  assertEquals(await answer(await down.handler(post(body.stream))), [503, { error: 'authUnavailable' }]);
+  assertEquals(body.pulls, 0);
 });
 
 Deno.test('readCappedBody: up to the cap, declared or streamed', async () => {

@@ -81,12 +81,12 @@ describe('a daily raced offline, sent the next day, against the real handlers', 
     expect(backend.status(record, DAY)).toBe('unavailable');
     backend.close();
 
-    now = DAILY_EPOCH + (DAY + 1) * MS_PER_DAY + HOUR_MS; // 01:00 UTC the next day: start-attempt is over
+    now = DAILY_EPOCH + (DAY + 1) * MS_PER_DAY + HOUR_MS; // 01:00 UTC the next day, past start-attempt's grace
     online = true;
     backend.open();
     await settle();
     expect(answers).toEqual([
-      'start-attempt 409 {"error":"dayOver"}',
+      'start-attempt 409 {"error":"dayOver"}', // sent beside the run, never waited for
       `submit-run 200 {"status":"stored","ticks":${driven.ticks}}`,
     ]);
     expect(record.sent).toEqual({ status: 'stored', ticks: driven.ticks });

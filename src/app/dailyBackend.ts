@@ -118,9 +118,10 @@ export function submitOutcome(reply: Reply): Outcome {
   return { retry: error ?? `status ${status}` };
 }
 
-// start-attempt: done when the server answered for good (started, already started, or a refusal that the run's own
-// answer will make final); a missing answer, an error of the server, a sign-in left unauthorized, a day not open
-// yet (this clock ahead of the server's) and a 200 that isn't the server's answer are tried again.
+// start-attempt: done when the server answered for good (started, already started, or a refusal sending again can't
+// change); a missing answer, an error of the server, a sign-in left unauthorized, a day not open yet (this clock ahead
+// of the server's) and a 200 that isn't the server's answer are not, and it is sent again beside each send of the run
+// and, after the run is refused, on the retry waits (a refused run makes no attempt, and without one no board).
 export function attemptDone(reply: Reply): boolean {
   if (reply.status === 200) {
     const status = typeof reply.body === 'object' && reply.body !== null ? (reply.body as { status?: unknown }).status : undefined;
@@ -152,11 +153,12 @@ function sameRun(a: DailyRecord, b: DailyRecord): boolean {
 
 export class DailyBackend {
   private readonly deps: DailyBackendDeps;
-  private readonly attempts = new Map<number, Promise<boolean>>(); // per day: whether start-attempt got through
+  private readonly attempts = new Map<number, Promise<boolean>>(); // per day: start-attempt on its way or through; a failed one is dropped
   private sending: Promise<void> | null = null;
   private current: DailyRecord | null = null; // the run being sent, or waiting for its retry
   private tries = 0;
   private cancelRetry: (() => void) | null = null;
+  private cancelStart: (() => void) | null = null; // the next start-attempt after the run was refused
   private active = false;
 
   constructor(deps: DailyBackendDeps) {
@@ -177,6 +179,8 @@ export class DailyBackend {
     this.active = false;
     this.cancelRetry?.();
     this.cancelRetry = null;
+    this.cancelStart?.();
+    this.cancelStart = null;
   }
 
   // The countdown started: the try is used, tell the server in the background.
@@ -257,14 +261,13 @@ export class DailyBackend {
 
   private async sendRun(record: Sendable): Promise<void> {
     let outcome: Outcome;
+    // start-attempt beside the run, never before it: the server makes the attempt with a stored run, but not with a
+    // refused one. Nothing is sent again once one got through on this page.
+    void this.attempt(record.day);
     try {
-      if (!(await this.attempt(record.day))) {
-        outcome = { retry: 'attempt not started' };
-      } else {
-        const body = { day: record.day, log: record.log, nickname: runNickname(this.deps.nickname()), version: record.version };
-        const reply = await this.authorized((token) => this.deps.transport.post('submit-run', body, token));
-        outcome = reply ? submitOutcome(reply) : { retry: 'not signed in' };
-      }
+      const body = { day: record.day, log: record.log, nickname: runNickname(this.deps.nickname()), version: record.version };
+      const reply = await this.authorized((token) => this.deps.transport.post('submit-run', body, token));
+      outcome = reply ? submitOutcome(reply) : { retry: 'not signed in' };
     } catch {
       outcome = { retry: 'no answer' };
     }
@@ -275,6 +278,7 @@ export class DailyBackend {
       }
       this.deps.log(sent.status === 'stored' ? 'daily: run stored' : `daily: run refused (${sent.reason})`);
       this.deps.write({ ...record, sent });
+      if (sent.status === 'refused') void this.startAfterRefusal(record.day, 0);
       return;
     }
     this.tries++;
@@ -284,6 +288,16 @@ export class DailyBackend {
       this.cancelRetry = null;
       if (this.active) this.send();
     }, RETRY_DELAYS_MS[this.tries - 1]);
+  }
+
+  // Until start-attempt gets through, on the run's retry waits while the daily stays open.
+  private async startAfterRefusal(day: number, tries: number): Promise<void> {
+    if ((await this.attempt(day)) || !this.active || tries >= RETRY_DELAYS_MS.length) return;
+    this.cancelStart?.();
+    this.cancelStart = this.deps.timer.set(() => {
+      this.cancelStart = null;
+      if (this.active) void this.startAfterRefusal(day, tries + 1);
+    }, RETRY_DELAYS_MS[tries]);
   }
 }
 

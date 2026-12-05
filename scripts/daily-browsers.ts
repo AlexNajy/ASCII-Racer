@@ -1,8 +1,8 @@
 // The daily in a real browser on the local Supabase stack (npm run backend:test sets the environment), as a player
 // plays it: the site built against the stack, the menu, Enter to the pre-race screen, Enter to the countdown, today's
 // route driven to the finish through real key events (the test driver run on what the page shows), the results with
-// the server's time and the board, share copying the text, and a reload finding the try used. Waits on conditions,
-// never on fixed sleeps.
+// the server's time and the board, share copying the text, and a reload finding the try used; then a page whose
+// localStorage is full sending a finished run with one sign-up. Waits on conditions, never on fixed sleeps.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -16,6 +16,9 @@ import { DAILY_EPOCH, dailyRace, dayNumber, MS_PER_DAY } from '../src/game/daily
 import { createDriver, driverInput, type DriverState } from '../src/game/driver.ts';
 import { COUNTDOWN_TICKS, type RacePhase } from '../src/game/race.ts';
 import type { Route } from '../src/game/route.ts';
+import { DAILY_KEY, finishedRecord, serialiseDailyRecord } from '../src/app/dailyRecord.ts';
+import { SETTINGS_KEY } from '../src/app/settings.ts';
+import { drivenDailyLog } from '../supabase/functions/tests/dailyLog.ts';
 
 function env(name: string): string {
   const value = process.env[name];
@@ -24,6 +27,10 @@ function env(name: string): string {
 }
 const URL = env('SUPABASE_URL');
 const KEY = env('SUPABASE_PUBLISHABLE_KEY');
+const SERVICE_KEY = env('SUPABASE_SERVICE_KEY');
+const TICKS_PER_SECOND = 60;
+// Left free of a full localStorage: more than a small write, less than a session.
+const STORAGE_LEFT = 300;
 const WAIT_MS = 30_000; // any one condition
 const RACE_MS = 600_000; // driving the medium route to the finish (about 75 s of race) on a slow CI machine
 const DRIVE_POLL_MS = 15;
@@ -75,6 +82,21 @@ after(async () => {
 type Debug = any;
 const debug = (page: Page): Promise<Debug> => page.evaluate(() => (window as any).lobbyDebug());
 const hudText = (page: Page): Promise<string> => page.evaluate(() => (window as any).lobbyHudText().join('\n'));
+
+// Rows of the local database, read with the service key.
+async function serviceRows(path: string): Promise<Record<string, unknown>[]> {
+  const response = await fetch(`${URL}/rest/v1/${path}`, { headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` } });
+  assert.equal(response.status, 200, path);
+  return (await response.json()) as Record<string, unknown>[];
+}
+
+const dailyUser = (page: Page): Promise<string | null> => page.evaluate(() => (window as any).lobbyDailyUser());
+
+// A day that ends before a test of TEST_MS could: the test is skipped, so the day never changes during it.
+function minutesLeftIfTooFew(): number | null {
+  const toMidnight = DAILY_EPOCH + (dayNumber(Date.now()) + 1) * MS_PER_DAY - Date.now();
+  return toMidnight < TEST_MS ? Math.ceil(toMidnight / 60_000) : null;
+}
 
 async function until(page: Page, what: string, condition: (arg: any) => unknown, arg?: unknown, timeout = WAIT_MS): Promise<void> {
   try {
@@ -154,9 +176,9 @@ async function drive(page: Page, route: Route): Promise<number> {
 }
 
 test("today's daily from the menu to the board through real keys, shared, and used after a reload", { timeout: TEST_MS }, async (t) => {
-  const toMidnight = DAILY_EPOCH + (dayNumber(Date.now()) + 1) * MS_PER_DAY - Date.now();
-  if (toMidnight < TEST_MS) {
-    t.skip(`${Math.ceil(toMidnight / 60_000)} min to 00:00 UTC, less than the test may take: the day would change during it`);
+  const left = minutesLeftIfTooFew();
+  if (left !== null) {
+    t.skip(`${left} min to 00:00 UTC, less than the test may take: the day would change during it`);
     return;
   }
   const context = await browser!.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: PIXEL_RATIO });
@@ -190,6 +212,15 @@ test("today's daily from the menu to the board through real keys, shared, and us
   assert.equal(stored.status, 'finished');
   assert.equal(stored.ticks, ticks, 'the stored try has the time the HUD showed');
   assert.equal(stored.sent.ticks, ticks, "the server's replay gives the same time");
+  // The countdown's start-attempt reached the server for this player: its attempt is older than its run by at least the
+  // race, where one made with the run (start-attempt lost) would be as old as the run.
+  const user = await dailyUser(page);
+  assert.ok(user, 'the page is signed in');
+  const attempts = await serviceRows(`attempts?user_id=eq.${user}&select=day,started_at`);
+  const runs = await serviceRows(`runs?user_id=eq.${user}&select=day,ticks,created_at`);
+  assert.deepEqual([attempts.map((row) => row.day), runs.map((row) => [row.day, row.ticks])], [[day], [[day, ticks]]]);
+  const ahead = Date.parse(runs[0].created_at as string) - Date.parse(attempts[0].started_at as string);
+  assert.ok(ahead >= (ticks * 1000) / TICKS_PER_SECOND, `the attempt was made at the countdown, ${ahead} ms before the run (race ${ticks} ticks)`);
   await until(page, 'the board with the own row', (name: string) => {
     const text = (window as any).lobbyHudText().join('\n');
     return /#\d+ of \d+/.test(text) && text.includes(name);
@@ -216,6 +247,78 @@ test("today's daily from the menu to the board through real keys, shared, and us
     const d = (window as any).lobbyDebug();
     return d.state.kind === 'dailyResults' && d.state.ticks === expected;
   }, ticks);
+  assert.deepEqual(errors, [], 'no page error');
+  await context.close();
+});
+
+test('a full localStorage: one sign-up for the page, the finished run sent and on the board', { timeout: TEST_MS }, async (t) => {
+  const left = minutesLeftIfTooFew();
+  if (left !== null) {
+    t.skip(`${left} min to 00:00 UTC, less than the test may take: the day would change during it`);
+    return;
+  }
+  const day = dayNumber(Date.now());
+  const driven = drivenDailyLog(day);
+  const context = await browser!.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: PIXEL_RATIO });
+  let signUps = 0;
+  context.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().includes('/auth/v1/signup')) signUps++;
+  });
+  // The try finished but not sent, as a page closed before its answer leaves it, then the storage filled to all but
+  // STORAGE_LEFT characters.
+  await context.addInitScript(
+    ({ keys, record, settings, left }) => {
+      if (localStorage.getItem(keys.daily)) return;
+      localStorage.setItem(keys.daily, record);
+      localStorage.setItem(keys.settings, settings);
+      localStorage.setItem('reserve', 'r'.repeat(left));
+      for (let size = 1 << 20, i = 0; size >= 1; ) {
+        try {
+          localStorage.setItem(`fill-${i}`, 'f'.repeat(size));
+          i++;
+        } catch {
+          size >>= 1;
+        }
+      }
+      localStorage.removeItem('reserve');
+    },
+    {
+      keys: { daily: DAILY_KEY, settings: SETTINGS_KEY },
+      record: serialiseDailyRecord(finishedRecord(day, driven.ticks, driven.text)),
+      settings: JSON.stringify({ version: 1, nickname: 'Fulldisk' }),
+      left: STORAGE_LEFT,
+    },
+  );
+  const page = await context.newPage();
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(`${origin}/?lobby=debug&nocity=1`);
+  await ready(page);
+  assert.equal(await page.evaluate(() => {
+    try {
+      localStorage.setItem('probe', 'p'.repeat(1000));
+      return 'written';
+    } catch (error) {
+      return (error as DOMException).name;
+    }
+  }), 'QuotaExceededError', 'the storage takes no session');
+  assert.equal((await debug(page)).state.selected, 1, 'the try is used');
+  await page.keyboard.press('ArrowUp');
+  await pressEnter(page);
+  await until(page, 'the daily results', () => (window as any).lobbyDebug().state.kind === 'dailyResults');
+  try {
+    await until(page, 'the run stored by the server', () => (window as any).lobbyDebug().daily?.sent?.status === 'stored');
+    await until(page, 'the board with the own row', () => /#\d+ of \d+/.test((window as any).lobbyHudText().join('\n')));
+  } finally {
+    console.log(`full localStorage: ${signUps} sign-up(s)`);
+  }
+  assert.equal((await debug(page)).daily.sent.ticks, driven.ticks);
+  const user = await dailyUser(page);
+  assert.ok(user, 'the page is signed in');
+  const runs = await serviceRows(`runs?user_id=eq.${user}&select=day,ticks,nickname`);
+  assert.deepEqual(runs, [{ day, ticks: driven.ticks, nickname: 'Fulldisk' }]);
+  assert.equal(signUps, 1, 'one anonymous sign-up for the page');
+  const session = await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('sb-')));
+  assert.deepEqual(session, [], 'the session was kept in memory');
   assert.deepEqual(errors, [], 'no page error');
   await context.close();
 });
