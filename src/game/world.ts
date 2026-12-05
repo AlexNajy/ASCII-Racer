@@ -16,7 +16,8 @@ import type { Model } from '../render/models/model.ts';
 import { withoutVertices } from '../render/shapes.ts';
 
 // Everything generated from the seed. `models` holds the drawn vertices too, because the colliders come from
-// the same models (a stepped tower is only solid where it stands). Without `vertices` they are left empty.
+// the same models (a stepped tower is only solid where it stands). Without `vertices` they are left empty, and the
+// browser empties them once uploaded (`buildCityMeshes` in main.ts).
 export interface CityData {
   city: City;
   layout: Layout;

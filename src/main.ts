@@ -53,7 +53,7 @@ import { sampleRace } from './dev/sampleRace.ts';
 import { type BoardRow, LobbyResults, NameMemory, OwnRaceView, ownRaceEvent, raceActive, raceLine, RaceStarts } from './app/lobbyRaceScreen.ts';
 import { BOARD_GUEST_HINT, BOARD_HOST_HINT, lobbyAfterRace, lobbyHint, lobbyKey, lobbySettingsChange, type LobbyKey } from './app/lobbyMenu.ts';
 import { ownCarShown, watchCamera, watchText } from './app/lobbyWatch.ts';
-import { CarCorrections, CarMeshCache, otherCars, type OtherCar } from './render/otherCars.ts';
+import { CarCorrections, CarMeshCache, lookVertices, otherCars, type OtherCar } from './render/otherCars.ts';
 import { NameLabels, nameOccluders, placeLabels, tagColor, type NameTag, type PlacedLabel } from './hud/nameLabels.ts';
 import { meshDebug } from './dev/meshDebug.ts';
 import { PerfProbe } from './dev/perfProbe.ts';
@@ -166,8 +166,8 @@ import { windowStyleParams } from './render/models/facade.ts';
 import { streetLightVertices } from './render/models/street/streetLight.ts';
 import { stopSignVertices } from './render/models/street/stopSign.ts';
 import { trafficLightVertices } from './render/models/street/trafficLight.ts';
-import { carVertices } from './render/models/car.ts';
-import { carColor } from './render/models/palettes.ts';
+import type { CarShape } from './render/models/car.ts';
+import { carColor, type CarColor } from './render/models/palettes.ts';
 import {
   GARAGE_AMBIENT,
   GARAGE_CAMERA,
@@ -309,14 +309,14 @@ function updateCarMesh(): Mesh {
   const choice = `${playerSettings.carShape} ${playerSettings.carColor}`;
   if (!carMesh || choice !== carMeshChoice) {
     if (carMesh) deleteMesh(carMesh);
-    carMesh = uploadMesh(carVertices(playerSettings.carShape, carColor(playerSettings.carColor)));
+    carMesh = uploadMesh(lookVertices(playerSettings.carShape, carColor(playerSettings.carColor)));
     carMeshChoice = choice;
   }
   return carMesh;
 }
 const garageFloorMesh = uploadMesh(garageFloorVertices());
 // Other players' cars in a lobby: one mesh per (shape, colour) in use.
-const otherCarMeshes = new CarMeshCache<Mesh>((shape, color) => uploadMesh(carVertices(shape, color)), deleteMesh);
+const otherCarMeshes = new CarMeshCache<Mesh>((shape, color) => uploadMesh(lookVertices(shape, color)), deleteMesh);
 
 const skyProgram = createProgram(gl, skyVertexSource, skyFragmentSource);
 const skyViewRotationLocation = gl.getUniformLocation(skyProgram, 'u_viewRotation');
@@ -467,6 +467,8 @@ function buildCityMeshes({ city, layout, driveways, models, fences, streetLights
   );
   // Everything on the lots in one mesh, with corners already in world position, so it draws in a single call.
   const modelMesh = uploadMesh(models.vertices);
+  // Nothing reads them after the upload, and they were most of the page's heap.
+  models.vertices = [];
   const fenceMesh = uploadMesh(
     withMaterial(
       fences.flatMap((rect) => slab(rect, CURB_HEIGHT, CURB_HEIGHT + FENCE_HEIGHT, FENCE_COLOR)),
@@ -1714,8 +1716,24 @@ function shotLobbyView(state: GameState): LobbyView | null {
   return shotLobby;
 }
 // The lobby's members as this page knows them: the session's, or a shot's sample.
+const NO_MEMBERS: LobbyView['members'] = [];
 function lobbyMembers(): LobbyView['members'] {
-  return (shotLobby ?? lobbySession?.view())?.members ?? [];
+  return (shotLobby ?? lobbySession?.view())?.members ?? NO_MEMBERS;
+}
+// The other members' looks, built one a frame from when they appear in the lobby view rather than all in the frame
+// that first draws their cars, and kept while they are members.
+let lookMembers: readonly unknown[] | null = null;
+let memberLooks: { shape: CarShape; color: CarColor }[] = [];
+let looksPending = false;
+function prepareMemberLooks() {
+  const members = lobbyMembers();
+  if (members !== lookMembers) {
+    lookMembers = members;
+    const self = (shotLobby ?? lobbySession?.view())?.self;
+    memberLooks = members.filter((member) => member.peer !== self).map((member) => ({ shape: member.shape, color: carColor(member.color) }));
+    looksPending = true;
+  }
+  if (looksPending) looksPending = otherCarMeshes.prepare(memberLooks);
 }
 function lobbyHudValues(state: Extract<GameState, { kind: 'lobby' }>): LobbyHudValues {
   const view = shotLobbyView(state) ?? lobbySession?.view();
@@ -1957,6 +1975,7 @@ function drawFrame(timeMs: number) {
   const hasCar = ownCarShown(gameState.kind === 'lobby', lobby?.ownSlot ?? -1);
   if (hasCar && !hadCar) faceCarHeading();
   hadCar = hasCar;
+  prepareMemberLooks();
   const others = lobby
     ? otherCars({ cars: lobby.world.state.cars, previousCars: lobby.world.previousCars, slots: lobby.slots }, lobbyMembers(), lobby.ownSlot, lobby.fraction)
     : [];
@@ -2185,7 +2204,7 @@ function drawFrame(timeMs: number) {
   for (const { car: other, shape, color } of othersShown) {
     draw(otherCarMeshes.get(shape, color), gl!.TRIANGLES, view, multiply(translation(other.x, 0, other.z), rotationY(other.heading)));
   }
-  otherCarMeshes.retain(othersShown);
+  otherCarMeshes.retain(othersShown, memberLooks);
 
   const particleCount = particleVertices(particles);
   if (particleCount > 0 && sceneShown) {

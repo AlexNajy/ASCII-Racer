@@ -28,17 +28,24 @@ export interface OtherCar {
   height: number; // m, the top of its shape
 }
 
-// The top of each shape, from its model.
+// The top of each shape, from its model; the same in every colour.
 const heights = new Map<CarShape, number>();
-export function carHeight(shape: CarShape): number {
-  let height = heights.get(shape);
-  if (height === undefined) {
-    const vertices = carVertices(shape);
-    height = 0;
-    for (let i = 1; i < vertices.length; i += FLOATS_PER_VERTEX) height = Math.max(height, vertices[i]);
-    heights.set(shape, height);
-  }
+function topOf(vertices: readonly number[]): number {
+  let height = 0;
+  for (let i = 1; i < vertices.length; i += FLOATS_PER_VERTEX) height = Math.max(height, vertices[i]);
   return height;
+}
+
+// A look's model. The first of a shape also gives its height, so the shape isn't built again for that.
+export function lookVertices(shape: CarShape, color: CarColor): number[] {
+  const vertices = carVertices(shape, color);
+  if (!heights.has(shape)) heights.set(shape, topOf(vertices));
+  return vertices;
+}
+
+export function carHeight(shape: CarShape): number {
+  if (!heights.has(shape)) lookVertices(shape, CAR_COLORS[0]);
+  return heights.get(shape)!;
 }
 
 export const DEFAULT_SHAPE: CarShape = CAR_SHAPES[0];
@@ -112,8 +119,8 @@ export function lookKey(shape: CarShape, color: CarColor): string {
   return `${shape} ${color.id}`;
 }
 
-// One mesh per (shape, colour) pair in use: built the first time a car needs it, kept while one does, released by
-// `retain` once none does, and all at `clear`.
+// One mesh per (shape, colour) pair in use: built by `prepare` or the first time a car needs it, kept while a car or a
+// kept look does, released by `retain` once none does, and all at `clear`.
 export class CarMeshCache<M> {
   private readonly meshes = new Map<string, M>();
   private readonly build: (shape: CarShape, color: CarColor) => M;
@@ -138,9 +145,19 @@ export class CarMeshCache<M> {
     return mesh;
   }
 
-  // Releases every mesh no car in `cars` uses.
-  retain(cars: readonly { shape: CarShape; color: CarColor }[]): void {
-    const used = new Set(cars.map(({ shape, color }) => lookKey(shape, color)));
+  // Builds the first of `looks` not built yet; false when all are. One a frame keeps a lobby filling up smooth.
+  prepare(looks: readonly { shape: CarShape; color: CarColor }[]): boolean {
+    for (const { shape, color } of looks) {
+      if (this.meshes.has(lookKey(shape, color))) continue;
+      this.get(shape, color);
+      return true;
+    }
+    return false;
+  }
+
+  // Releases every mesh no car in `cars` and none of `kept` uses.
+  retain(cars: readonly { shape: CarShape; color: CarColor }[], kept: readonly { shape: CarShape; color: CarColor }[] = []): void {
+    const used = new Set([...cars, ...kept].map(({ shape, color }) => lookKey(shape, color)));
     for (const [key, mesh] of this.meshes) {
       if (used.has(key)) continue;
       this.release(mesh);

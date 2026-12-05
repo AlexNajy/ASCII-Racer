@@ -118,6 +118,27 @@ In Node (scratch script, same machine): single player tick 7.7 → 1.4 µs, 8 lo
 The host at 4× failed its budget (1 % over 33 ms) in one of the two runs before and in none after; with GC pauses down to a third and the longest under 11 ms, the remaining slow frames are the rig's (8 pages on 8 GB).
 The JS columns at 1× move within the runs' noise (the rig, see Measuring); the lobby's own step time is too small to show in them.
 
+### The city build, the heap and other cars' looks (2026-12-04)
+
+The shapes (`render/shapes.ts`) spread arrays into `push` for every vertex and `combine` (`render/models/model.ts`) copied every model number by number, nested several times over (about 30 % of a build); `models.vertices` (a plain `number[]` of doubles, 7.4 million numbers in the default city, 11.9 million in a large one) stayed on the page after the upload though nothing reads it; a lobby's other cars built their meshes in the first frame that drew them, all at once, and `carHeight` built each shape a second time.
+Now a shape writes each vertex with one `push` of plain numbers (`vertex()`), `combine` concatenates whole arrays (`concat`, at most `COMBINE_CHUNK` 4 096 models a call), `buildCityMeshes` empties `models.vertices` after the upload, and a member's look is built from the frame it appears in the lobby view, one a frame, its shape's height taken from that same build (`docs/lobbies.md`).
+The same vertices to the bit (doubles and the uploaded floats) and the same colliders in the same order for 32 cities (the default, 13 other seeds, 6 small, 6 medium and 6 large lobby cities; scratch script), and in the reviewer's wider script every car look, the garage floor, the street furniture, ponds, markings and gates as well (73 lines); all 87 shots byte-identical. `render/shapes.test.ts` now pins what a shape writes into a vertex, component by component, and one car's vertices by hash.
+The reviewer's own runs: Node build 305–317 → 204–217 ms (default), 327 → 240–250 ms (seed 7919, 24 to 27 %), 482–485 → 342–359 ms (large); heap 83.7 → 4.2 MB. The lobby join rows are the builder's alone.
+
+| | before | after |
+| --- | --- | --- |
+| city build in Node, default seed (median of 7, three processes) | 323 ms | 203 ms |
+| city build in Node, seed 7919 | 347 ms | 238 ms |
+| city build in Node, large lobby city | 528 ms | 362 ms |
+| heap after a forced GC on the menu (production build, Chrome, 3 runs) | 85.5 MB | 6.1 MB |
+| the city build's long task on first load, 1440 × 900 @ 2 | 594–701 ms | 444–470 ms |
+| a guest joining 7 cars of other looks, worst frame, 1× | 16.6 ms (7 meshes, 301 KB, in one frame) | 4.0 ms (one mesh a frame) |
+| the same at 4× CPU | 64.9 ms | 16.0 ms (a frame with no mesh built) |
+| the same, the join's city build (long task), 1× / 4× | 712 / 3 273 ms | 459 / 1 849 ms |
+
+The join was measured with 7 small pages driving in a lobby on the local stack and the measured page (1440 × 900 @ 2) joining last through the menus, frames from its Enter on the code until 9.5 s after its meshes were made; the looks are now built about 0.8 s before the first frame that draws their cars.
+What is left of the build is mostly the models' own array literals (`[...a, ...b]`) and `flatMap`s, in shops and mid-rises the most.
+
 ## Tried and dropped
 
 - Picking each cell's glyph once per cell (a pass at the cell grid's size writing atlas row and column to an integer texture, the ASCII pass only drawing it): byte-identical pictures, but the frame's GPU time did not move (race at 2880 × 1800: total p95 10.29 → 10.29 ms; the ASCII pass 3.9 → 3.4 ms plus 0.4 ms for the new pass).

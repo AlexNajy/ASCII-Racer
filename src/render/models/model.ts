@@ -26,12 +26,17 @@ export function solid(rect: Rect, top: number): Collider {
   return { rect, top };
 }
 
-// Merges without spreading into push, which runs out of stack on big models.
+// Models per concat call: each is one argument, and too many arguments run out of stack.
+export const COMBINE_CHUNK = 4096;
+
+// Merges with concat, which copies whole arrays at once; pushing number by number was a large part of a city build.
 export function combine(models: Model[]): Model {
-  const vertices: number[] = [];
+  let vertices: number[] = [];
   const colliders: Collider[] = [];
+  for (let start = 0; start < models.length; start += COMBINE_CHUNK) {
+    vertices = vertices.concat(...models.slice(start, start + COMBINE_CHUNK).map((model) => model.vertices));
+  }
   for (const model of models) {
-    for (let i = 0; i < model.vertices.length; i++) vertices.push(model.vertices[i]);
     for (const collider of model.colliders) colliders.push(collider);
   }
   return { vertices, colliders };

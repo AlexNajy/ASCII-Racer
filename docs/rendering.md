@@ -17,6 +17,8 @@ Moved out of `CLAUDE.md` on 2026-11-29, word for word. Where a note says "above"
   Shown in real Chrome with `--disable-3d-apis`, a stubbed shader compile, a throw after the loading frame, `WEBGL_lose_context` on the menu, in a race and with the tab hidden, and a throw in a frame.
 - The scene shaders are still named `triangle.vert.glsl` / `triangle.frag.glsl`.
   Each vertex is `x, y, z, r, g, b, nx, ny, nz, emission, id, material, facade u, facade v, facade seed, facade style` (`render/shapes.ts`: `box()` for axis-aligned boxes, `beam()` for bars at any angle, `disc()` for upright regular polygons such as octagon signs and round lamps, `facingBox()` for boxes facing ±x or ±z, `pixelArt()` for flat pixel letters and symbols drawn as one quad per run).
+  A shape writes each vertex with one `push` of plain numbers (`vertex()`, never spreading arrays into `push`: that was most of a city build), and `append()` adds a long array without spreading; `combine` (`render/models/model.ts`) merges models with `concat`, `COMBINE_CHUNK` models a call.
+  The city's model vertices (`models.vertices`) are emptied once `buildCityMeshes` has uploaded them (nothing reads them later, and they were most of the page's heap); a city loaded again is generated again.
   `id` says which one a vertex belongs to, for things whose state changes: -1 for nothing special; `withId()` tags a shape, for now only traffic signal lamps.
   `material` (1–255) picks the glyph set; `withMaterial()` tags a shape.
   Materials are named in `render/materials.ts`, one glyph set (atlas row) each; a material's number is its place in the list plus 1.
