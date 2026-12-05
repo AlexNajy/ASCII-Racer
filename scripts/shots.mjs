@@ -49,6 +49,8 @@ const SHOTS = [
   { name: 'car-park', camera: `-236,9,112,90,-16`, mode: 'glyphs', tick: 300, race: false },
   { name: 'supermarket', camera: `188,${EYE},238,180,9`, mode: 'glyphs', tick: 300, race: false },
   { name: 'outer-wall', camera: `154,${EYE},268,180,12`, mode: 'glyphs', tick: 300, race: false },
+  // From the southbound lane 15 m before the stop sign at x 73, z -229.5 (the junction at x 80, z -220), right of centre.
+  { name: 'stop-sign', camera: `77,${EYE},-244.5,180,0`, mode: 'glyphs', tick: 300, race: false },
   { name: 'hud-driving', camera: null, mode: 'glyphs', tick: 300, drive: true, race: false },
   { name: 'race-start', camera: null, mode: 'glyphs', tick: 90 },
   { name: 'race-go', camera: null, mode: 'glyphs', tick: 200 },

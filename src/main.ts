@@ -2151,7 +2151,7 @@ function drawFrame(timeMs: number) {
   gl!.uniform1f(headlightRangeLocation, settings.headlightRange);
   gl!.uniform1f(headlightIntensityLocation, headlightsOn && carShown ? settings.headlightIntensity : 0);
   gl!.uniform1i(sceneScatterMaterialsLocation, SCATTER_MATERIALS);
-  gl!.uniform3fv(scatterParamsLocation, scatterParams());
+  gl!.uniform4fv(scatterParamsLocation, scatterParams());
   gl!.uniform4fv(windowStylesLocation, WINDOW_STYLE_PARAMS);
   gl!.uniform1f(windowLitMaterialLocation, MATERIAL.windowLit);
   gl!.uniform1f(windowDarkMaterialLocation, MATERIAL.windowDark);

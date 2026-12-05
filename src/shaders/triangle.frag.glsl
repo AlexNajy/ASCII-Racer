@@ -25,8 +25,10 @@ uniform float u_headlightInnerCos; // full light inside this
 uniform float u_headlightRange; // m, the light fades to nothing here
 uniform float u_headlightIntensity;
 uniform int u_scatterMaterials; // bit n set: material n picks its glyph from the scatter value
-// Per material number: square size (m), patch size (m), patchiness (0 = squares only, 1 = patches only).
-uniform vec3 u_scatterParams[32];
+// Per material number: square size (m), patch size (m), patchiness (0 = squares only, 1 = patches only), and the
+// smallest square in cells: a square covering only about a cell puts the cell's centre on another square with every
+// small camera move, so further away squares double in size per axis until each covers at least that many cells.
+uniform vec4 u_scatterParams[32];
 // Per facade style: window width and height (shares of a bay and a row), share of windows lit, bays lit together.
 uniform vec4 u_windowStyles[16];
 uniform float u_windowLitMaterial;
@@ -67,14 +69,14 @@ vec2 surfacePosition(vec3 position, vec3 normal) {
 // Fine random squares mixed with soft patches, so the variants clump like grass and stains do.
 float scatter(vec3 normal) {
   int material = int(v_material);
-  vec3 params = u_scatterParams[material];
+  vec4 params = u_scatterParams[material];
   vec2 p = surfacePosition(v_worldPosition, normal);
-  // Squares smaller than a cell would land on a different random square every frame as the camera moves, so further
-  // away they double in size per axis until each covers a cell, like the windows' groups.
-  vec2 footprint = fwidth(p) * u_supersample;
+  vec2 footprint = fwidth(p) * u_supersample * params.w;
   vec2 square = params.x * max(vec2(1.0), exp2(ceil(log2(max(footprint / params.x, vec2(0.001))))));
-  float fine = hash(ivec2(floor(p / square)), uint(material));
-  float patches = valueNoise(p / params.y, uint(material));
+  vec2 grid = floor(p / square);
+  float fine = hash(ivec2(grid), uint(material));
+  // Read at the square's centre, so a square keeps one value while the camera moves.
+  float patches = valueNoise((grid + 0.5) * square / params.y, uint(material));
   return mix(fine, patches, params.z);
 }
 
