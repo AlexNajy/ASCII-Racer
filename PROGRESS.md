@@ -900,3 +900,12 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
 - Not checked: the hosted project and a real deploy (the pull request's merge does that), two tabs with a full disk, browsers other than Chromium.
 - Decision in `SPEC.md`; three notes for a later round in `docs/improvements.md`.
 - Step 22 is complete: pull request next.
+
+## 2026-12-04: step 22 merged; round 3 begun; stopped by the owner
+
+- Step 22 (`Improvements 2`): pull request #26, CI green (`check`, `backend`, `hosted`), merged with a merge commit (`7d5173b`), deploy green (backend, build, deploy). The live page's script carries the step's texts (`syncing...`, `a code has 6 characters`, `connection lost`).
+- This `/go` built step 22's last three sub-steps (the city build's copying, the shimmer and the stop sign, the daily's hardening); their entries are above. Tests 1405 → 1431, shots 87 → 88.
+- Improvement round 3 was begun on `main` at `7d5173b`: base green (`npm run check`, 1431 tests; 88 shots taken). Four scouts were started (simulation, code health, sound, rendering); the other four (screens, lobbies, backend, performance) had not been started.
+- The session ended while the four scouts ran (the Mac went down on battery; the session's scratchpad was cleared with it), and then the owner said stop. The scouts were not resumed and reported nothing: no finding of round 3 exists, nothing was dropped from the tree, and round 2's scratch files (the scouts' probes and prototypes, the builders' measurements) are gone.
+- This entry is the only commit on `improvements-3`, branched from `main` so the tree is clean and pushed without touching `main`. A new `/go` starts round 3 from the beginning (all eight scouts) and can keep this branch for the round's step.
+- For the owner: the look questions from step 22 (bigger empty squares on stucco and metal walls, walls in bands, the stop sign as a red block of `#`), the clause in `CLAUDE.md` on the resolve pass's ties, the Vitest report with this Mac's paths in the public history of `main`, step 20's blocked sub-step, and the rest under "Waiting for the owner" in `docs/improvements.md`.
