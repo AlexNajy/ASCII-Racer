@@ -296,6 +296,7 @@ export function createDevMenu(
     slider(scatterPage, `${name} square size (m)`, scatter.square, 0.05, 2, 0.05, (value) => (scatter.square = value));
     slider(scatterPage, `${name} patch size (m)`, scatter.patch, 0.5, 20, 0.5, (value) => (scatter.patch = value));
     slider(scatterPage, `${name} patchiness`, scatter.patchiness, 0, 1, 0.05, (value) => (scatter.patchiness = value));
+    slider(scatterPage, `${name} smallest square (cells)`, scatter.minCells, 1, 8, 0.5, (value) => (scatter.minCells = value));
   }
   skySlider(skyPage, 'Star count', 'starCount', 0, 10000, 100);
   skySlider(skyPage, 'Star seed', 'starSeed', 1, 1000, 1);
@@ -529,9 +530,10 @@ export function createDevMenu(
 
   window.addEventListener('keydown', (event) => {
     if (event.code !== 'Backquote') return;
+    event.preventDefault();
+    if (event.repeat) return;
     panel.hidden = !panel.hidden;
     onToggle(!panel.hidden);
-    event.preventDefault();
   });
 
   return {

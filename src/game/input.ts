@@ -38,9 +38,7 @@ export function isFullscreen(): boolean {
 }
 
 export function trackFullscreenKey(element: HTMLElement): void {
-  window.addEventListener('keydown', (event) => {
-    if (event.code === 'KeyF') toggleFullscreen(element);
-  });
+  trackKeyPress('KeyF', () => toggleFullscreen(element));
 }
 
 // Calls onPress once per press of any of `codes`; holding the key down doesn't repeat it.

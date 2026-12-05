@@ -11,13 +11,37 @@ export const FLOATS_PER_VERTEX = 16;
 export const NO_ID = -1;
 export const BEACON_ID = -2; // shown only while u_beaconOn is set
 export const BRAKE_ID = -3; // dimmed unless u_braking is set
-const NO_FACADE = [0, 0, 0, 0];
+const UP: Vec3 = [0, 1, 0];
 const COLOR_OFFSET = 3;
 const NORMAL_Y_OFFSET = 7;
 const ID_OFFSET = 10;
 const MATERIAL_OFFSET = 11;
 
 let skipVertices = false;
+
+// One vertex onto `vertices`, without spreading arrays into push (most of a city build went into that).
+function vertex(
+  vertices: number[],
+  point: readonly number[],
+  color: readonly number[],
+  normal: readonly number[],
+  emission: number,
+  facadeU = 0,
+  facadeV = 0,
+  facadeSeed = 0,
+  facadeStyle = 0,
+): void {
+  vertices.push(
+    point[0], point[1], point[2], color[0], color[1], color[2], normal[0], normal[1], normal[2],
+    emission, NO_ID, MATERIAL.default, facadeU, facadeV, facadeSeed, facadeStyle,
+  );
+}
+
+// Adds `source` to the end of `target`, number by number: spreading a long array into push runs out of stack.
+export function append(target: number[], source: readonly number[]): number[] {
+  for (let i = 0; i < source.length; i++) target.push(source[i]);
+  return target;
+}
 
 // Runs `build` with every shape giving no vertices. Models still make the same random calls and colliders,
 // so code that only needs what is solid (the city tests) skips the slow part.
@@ -73,7 +97,7 @@ export function box(min: Vec3, max: Vec3, color: Vec3, emission = 0): number[] {
   ];
   const vertices: number[] = [];
   for (const [a, b, c, d, normal] of faces) {
-    for (const corner of [a, b, c, a, c, d]) vertices.push(...corner, ...color, ...normal, emission, NO_ID, MATERIAL.default, ...NO_FACADE);
+    for (const corner of [a, b, c, a, c, d]) vertex(vertices, corner, color, normal, emission);
   }
   return vertices;
 }
@@ -91,7 +115,7 @@ export function quad(
   if (skipVertices) return [];
   const vertices: number[] = [];
   for (const i of [0, 1, 2, 0, 2, 3]) {
-    vertices.push(...corners[i], ...color, ...normal, emission, NO_ID, MATERIAL.default, uvs?.[i][0] ?? 0, uvs?.[i][1] ?? 0, seed, style);
+    vertex(vertices, corners[i], color, normal, emission, uvs?.[i][0] ?? 0, uvs?.[i][1] ?? 0, seed, style);
   }
   return vertices;
 }
@@ -106,7 +130,7 @@ function triangle(a: Vec3, b: Vec3, c: Vec3, outside: Vec3, color: Vec3, emissio
   const flip = n[0] * outside[0] + n[1] * outside[1] + n[2] * outside[2] < 0 ? -1 : 1;
   const normal: Vec3 = [(flip * n[0]) / length, (flip * n[1]) / length, (flip * n[2]) / length];
   const vertices: number[] = [];
-  for (const point of [a, b, c]) vertices.push(...point, ...color, ...normal, emission, NO_ID, MATERIAL.default, ...NO_FACADE);
+  for (const point of [a, b, c]) vertex(vertices, point, color, normal, emission);
   return vertices;
 }
 
@@ -116,7 +140,7 @@ export function polygon(corners: readonly Vec3[], normal: Vec3, color: Vec3, emi
   const vertices: number[] = [];
   for (let i = 1; i + 1 < corners.length; i++) {
     for (const point of [corners[0], corners[i], corners[i + 1]]) {
-      vertices.push(...point, ...color, ...normal, emission, NO_ID, MATERIAL.default, ...NO_FACADE);
+      vertex(vertices, point, color, normal, emission);
     }
   }
   return vertices;
@@ -158,7 +182,7 @@ export function cone(base: Vec3, radius: number, height: number, sides: number, 
   for (let corner = 0; corner < sides; corner++) {
     const a = rim(corner);
     const b = rim(corner + 1);
-    vertices.push(...triangle(a, b, tip, [(a[0] + b[0]) / 2 - base[0], 0, (a[2] + b[2]) / 2 - base[2]], color, 0));
+    append(vertices, triangle(a, b, tip, [(a[0] + b[0]) / 2 - base[0], 0, (a[2] + b[2]) / 2 - base[2]], color, 0));
   }
   return vertices;
 }
@@ -175,8 +199,8 @@ export function column(base: Vec3, radius: number, height: number, sides: number
   for (let corner = 0; corner < sides; corner++) {
     const middle = (2 * Math.PI * (corner + 0.5)) / sides;
     const corners = [at(corner, base[1]), at(corner + 1, base[1]), at(corner + 1, top), at(corner, top)] as const;
-    vertices.push(...quad(corners, [Math.cos(middle), 0, Math.sin(middle)], color));
-    vertices.push(...triangle([base[0], top, base[2]], at(corner, top), at(corner + 1, top), [0, 1, 0], color, 0));
+    append(vertices, quad(corners, [Math.cos(middle), 0, Math.sin(middle)], color));
+    append(vertices, triangle([base[0], top, base[2]], at(corner, top), at(corner + 1, top), [0, 1, 0], color, 0));
   }
   return vertices;
 }
@@ -203,7 +227,7 @@ export function gableRoof(x0: number, z0: number, x1: number, z1: number, bottom
   ];
   const vertices: number[] = [];
   for (const [a, b, c, normal] of triangles) {
-    for (const corner of [a, b, c]) vertices.push(...corner, ...color, ...normal, 0, NO_ID, MATERIAL.default, ...NO_FACADE);
+    for (const corner of [a, b, c]) vertex(vertices, corner, color, normal, 0);
   }
   return vertices;
 }
@@ -256,7 +280,7 @@ export function pixelArt(
       const v0 = top - (r + 1) * pixel;
       const v1 = top - r * pixel;
       const corners = [position(u0, v0, offset), position(u1, v0, offset), position(u1, v1, offset), position(u0, v1, offset)];
-      for (const i of [0, 1, 2, 0, 2, 3]) vertices.push(...corners[i], ...color, ...facing, emission, NO_ID, MATERIAL.default, ...NO_FACADE);
+      for (const i of [0, 1, 2, 0, 2, 3]) vertex(vertices, corners[i], color, facing, emission);
     }
   });
   return vertices;
@@ -298,7 +322,7 @@ export function disc(
     along(centre, [right, Math.cos(angle(corner)) * radius], [up, Math.sin(angle(corner)) * radius], [facing, offset]);
   const vertices: number[] = [];
   const triangle = (a: Vec3, b: Vec3, c: Vec3, normal: Vec3) => {
-    for (const point of [a, b, c]) vertices.push(...point, ...color, ...normal, emission, NO_ID, MATERIAL.default, ...NO_FACADE);
+    for (const point of [a, b, c]) vertex(vertices, point, color, normal, emission);
   };
   for (let corner = 0; corner < sides; corner++) {
     triangle(along(centre, [facing, half]), rim(corner, half), rim(corner + 1, half), facing);
@@ -322,7 +346,7 @@ export function flatDisc(centre: Vec3, radius: number, sides: number, color: Vec
   const vertices: number[] = [];
   for (let corner = 0; corner < sides; corner++) {
     for (const [point, shade] of [[centre, color], [rim(corner), rimColor], [rim(corner + 1), rimColor]]) {
-      vertices.push(...point, ...shade, 0, 1, 0, emission, NO_ID, MATERIAL.default, ...NO_FACADE);
+      vertex(vertices, point, shade, UP, emission);
     }
   }
   return vertices;
@@ -350,7 +374,7 @@ export function flatRing(
     const c: [Vec3, Vec3] = [at(corner + 1, outer), outerColor];
     const d: [Vec3, Vec3] = [at(corner + 1, inner), innerColor];
     for (const [point, shade] of [a, b, c, a, c, d]) {
-      vertices.push(...point, ...shade, 0, 1, 0, emission, NO_ID, MATERIAL.default, ...NO_FACADE);
+      vertex(vertices, point, shade, UP, emission);
     }
   }
   return vertices;
@@ -377,7 +401,7 @@ export function beam(from: Vec3, to: Vec3, thickness: number, color: Vec3, emiss
   ];
   const vertices: number[] = [];
   for (const [a, b, c, d, normal] of faces) {
-    for (const point of [a, b, c, a, c, d]) vertices.push(...point, ...color, ...normal, emission, NO_ID, MATERIAL.default, ...NO_FACADE);
+    for (const point of [a, b, c, a, c, d]) vertex(vertices, point, color, normal, emission);
   }
   return vertices;
 }

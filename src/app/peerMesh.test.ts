@@ -23,6 +23,7 @@ import {
   MAX_TRIES,
   MIN_OFFER_GAP_MS,
   OFFER_EVENT,
+  OFFER_RESEND_MS,
   OFFER_WAIT_MS,
   parseSignal,
   PeerMesh,
@@ -154,6 +155,11 @@ class Net {
   count(event: string): number {
     return this.signals.filter((signal) => signal.event === event).length;
   }
+  // Offers made, each attempt once however often it was sent.
+  offers(): number {
+    const offers = this.signals.filter((signal) => signal.event === OFFER_EVENT).map(({ payload: p }) => `${p.from}>${p.to}/${p.epoch}/${p.attempt}`);
+    return new Set(offers).size;
+  }
 }
 
 class FakeConn implements MeshConnection {
@@ -201,7 +207,7 @@ class FakeConn implements MeshConnection {
   }
   async answer(sdp: string) {
     const offerer = this.net.conns[Number(/^offer (\d+)$/.exec(sdp)?.[1] ?? -1)];
-    if (!offerer || offerer.closed || offerer.peer !== this.owner) throw new Error('bad offer');
+    if (!offerer || offerer.peer !== this.owner) throw new Error('bad offer'); // a closed offerer's is answered, and never connects
     this.remote = offerer;
     this.sdp = `answer ${this.id}`;
     this.gather();
@@ -465,21 +471,33 @@ describe('PeerMesh', () => {
     expect(allOpen(quick.meshes, 2)).toBe(true);
   });
 
-  it('a lost offer or answer is offered again with a new attempt; the stale answer is ignored', async () => {
-    for (const lost of [OFFER_EVENT, ANSWER_EVENT]) {
-      const net = new Net();
-      let dropped = false;
-      net.drop = (event) => event === lost && !dropped && (dropped = true);
-      const { meshes } = await meshOf(2, net);
-      expect(allOpen(meshes, 2)).toBe(false);
-      await net.clock.advance(ATTEMPT_MS - 1);
-      expect(net.count(OFFER_EVENT)).toBe(1);
-      await net.clock.advance(1 + RETRY_DELAYS_MS[0]);
-      expect(net.count(OFFER_EVENT)).toBe(2);
-      expect(allOpen(meshes, 2)).toBe(true);
-      expect(net.signals.at(-1)!.payload.attempt).toBe(2);
-      expect(net.live()).toHaveLength(2);
-    }
+  it('a lost offer is sent again within its attempt; a lost answer is offered again with a new attempt, the stale answer ignored', async () => {
+    const net = new Net();
+    let dropped = false;
+    net.drop = (event) => event === OFFER_EVENT && !dropped && (dropped = true);
+    const { meshes } = await meshOf(2, net);
+    expect(allOpen(meshes, 2)).toBe(false);
+    await net.clock.advance(OFFER_RESEND_MS - 1);
+    expect(allOpen(meshes, 2)).toBe(false);
+    await net.clock.advance(1);
+    expect(allOpen(meshes, 2)).toBe(true);
+    expect(net.count(OFFER_EVENT)).toBe(2);
+    expect(net.offers()).toBe(1);
+    expect(net.live()).toHaveLength(2);
+
+    const lost = new Net();
+    let gone = false;
+    lost.drop = (event) => event === ANSWER_EVENT && !gone && (gone = true);
+    const second = await meshOf(2, lost);
+    expect(allOpen(second.meshes, 2)).toBe(false);
+    await lost.clock.advance(ATTEMPT_MS - 1);
+    expect(lost.offers()).toBe(1);
+    expect(lost.count(ANSWER_EVENT)).toBe(1); // the offer sent again is the one already answered
+    await lost.clock.advance(1 + RETRY_DELAYS_MS[0]);
+    expect(lost.offers()).toBe(2);
+    expect(allOpen(second.meshes, 2)).toBe(true);
+    expect(lost.signals.at(-1)!.payload.attempt).toBe(2);
+    expect(lost.live()).toHaveLength(2);
   });
 
   it('an offer or answer arriving twice makes one connection', async () => {
@@ -633,6 +651,83 @@ describe('PeerMesh', () => {
     expect(allOpen(meshes, 2)).toBe(true);
   });
 
+  // A guest's network gone: its channels silent, the host's offers taken by the server but never reaching it. Before,
+  // the offer sent while it was away was never sent again, so the link waited for the next attempt (18 s in browsers).
+  for (const away of [8_000, 25_000, 40_000]) {
+    it(`a guest back after ${away / 1000} s away has its link within OFFER_RESEND_MS of its channel's return`, async () => {
+      const net = new Net();
+      const members = lobby(2);
+      const host = net.mesh(members[0].peer, 1, 'star');
+      const guest = net.mesh(members[1].peer, 2, 'star');
+      for (const mesh of [host, guest]) mesh.members(members);
+      await net.clock.advance(PING_MS * 2);
+      expect(allOpen([host, guest], 2)).toBe(true);
+      net.offline.add(peer(2));
+      net.muted.add(peer(2));
+      await net.clock.advance(away);
+      expect(guest.peers().get(peer(1))!.state).not.toBe('open');
+      net.offline.delete(peer(2));
+      net.muted.delete(peer(2));
+      let elapsed = 0;
+      while (!allOpen([host, guest], 2) && elapsed < 60_000) {
+        await net.clock.advance(100);
+        elapsed += 100;
+      }
+      expect(allOpen([host, guest], 2)).toBe(true);
+      expect(elapsed).toBeLessThanOrEqual(OFFER_RESEND_MS);
+      expect(net.live()).toHaveLength(2);
+    });
+  }
+
+  // As in browsers after 25 s offline: the stalled socket hands the guest the offers queued for it on its return, while
+  // the server drops its old presence, so the host's link to it is removed and made again. The new link's offers used to
+  // count their attempts from 1 again under the same epoch: older than the one the guest had just taken, so ignored
+  // until that attempt ran out (18 s in browsers).
+  it("a link made again for a member that left and came back offers newer than any attempt of the epoch before", async () => {
+    const net = new Net();
+    const members = lobby(2);
+    const host = net.mesh(members[0].peer, 1, 'star');
+    const guest = net.mesh(members[1].peer, 2, 'star');
+    for (const mesh of [host, guest]) mesh.members(members);
+    await net.clock.advance(PING_MS * 2);
+    expect(allOpen([host, guest], 2)).toBe(true);
+    net.muted.add(peer(2));
+    net.hold = (event) => event === OFFER_EVENT;
+    await net.clock.advance(25_000);
+    expect(net.held.length).toBeGreaterThan(0);
+    net.muted.delete(peer(2));
+    net.hold = null;
+    host.members(members.slice(0, 1));
+    net.held.at(-1)!.deliver();
+    net.held.length = 0;
+    await flush();
+    host.members(members);
+    let elapsed = 0;
+    while (!allOpen([host, guest], 2) && elapsed < 60_000) {
+      await net.clock.advance(100);
+      elapsed += 100;
+    }
+    expect(allOpen([host, guest], 2)).toBe(true);
+    expect(elapsed).toBeLessThanOrEqual(OFFER_RESEND_MS);
+  });
+
+  it('an offer is sent again only while its attempt waits for an answer, at most once per OFFER_RESEND_MS', async () => {
+    const net = new Net();
+    net.offline.add(peer(2));
+    const { meshes } = await meshOf(2, net);
+    await net.clock.advance(ATTEMPT_MS - 1);
+    const offers = net.signals.filter((s) => s.event === OFFER_EVENT);
+    expect(offers).toHaveLength(Math.ceil(ATTEMPT_MS / OFFER_RESEND_MS));
+    expect(new Set(offers.map((s) => `${s.payload.epoch}/${s.payload.attempt}/${s.payload.sdp}`)).size).toBe(1);
+    net.offline.clear();
+    await net.clock.advance(OFFER_RESEND_MS);
+    expect(allOpen(meshes, 2)).toBe(true);
+    const sent = net.count(OFFER_EVENT);
+    await net.clock.advance(ATTEMPT_MS * 2);
+    expect(net.count(OFFER_EVENT)).toBe(sent);
+    expect(net.count(ANSWER_EVENT)).toBe(1);
+  });
+
   it('a disconnect shorter than the grace keeps the link; a longer one tears it down and the offerer offers again', async () => {
     const { net, meshes } = await meshOf(2);
     const conns = () => net.between(peer(1), peer(2));
@@ -756,9 +851,12 @@ describe('PeerMesh', () => {
     meshes[2].members(members);
     await net.clock.advance(0);
     expect(allOpen(meshes, 3)).toBe(true);
-    expect(net.signals).toHaveLength(6);
-    // Too late: dropped, and the offerer's retry connects.
+    expect(net.offers()).toBe(3);
+    expect(net.count(ANSWER_EVENT)).toBe(3);
+    // Too late (and not sent again): dropped, and the offerer's retry connects.
     const later = new Net();
+    const sent = new Set<string>();
+    later.drop = (event, p) => event === OFFER_EVENT && sent.size === sent.add(`${p.from}>${p.to}/${p.attempt}`).size;
     const others = members.map((member) => later.mesh(member.peer));
     for (const mesh of others.slice(0, 2)) mesh.members(members);
     others[2].members(members.slice(2));
@@ -823,7 +921,7 @@ describe('PeerMesh', () => {
     const { meshes } = await meshOf(2, net);
     expect(net.held).toHaveLength(1);
     await net.clock.advance(ATTEMPT_MS + RETRY_DELAYS_MS[0] * 2);
-    expect(net.count(OFFER_EVENT)).toBe(2);
+    expect(net.offers()).toBe(2);
     expect(net.held).toHaveLength(2);
     expect(net.held.map((h) => h.payload.attempt)).toEqual([1, 2]);
     net.held[0].deliver();
@@ -832,7 +930,7 @@ describe('PeerMesh', () => {
     await net.clock.advance(0);
     expect(allOpen(meshes, 2)).toBe(true);
     await net.clock.advance(ATTEMPT_MS * 2);
-    expect(net.count(OFFER_EVENT)).toBe(2);
+    expect(net.offers()).toBe(2);
   });
 
   describe('offers under the host\'s id from someone else', () => {
@@ -942,11 +1040,11 @@ describe('PeerMesh', () => {
       expect(host.peers().get(peer(2))!.state).toBe('connecting');
       await net.clock.advance(RETRY_DELAYS_MS[0] * 2);
       expect(link()).toBe('open'); // the offer waits
-      expect(net.count(OFFER_EVENT)).toBe(2);
+      expect(net.offers()).toBe(2);
       await net.clock.advance(SILENT_MS + PING_MS);
       expect(allOpen([host], 2)).toBe(true);
       expect(link()).toBe('open');
-      expect(net.count(OFFER_EVENT)).toBe(2);
+      expect(net.offers()).toBe(2);
     });
   });
 });

@@ -57,6 +57,7 @@ function harness(
   const timers: { callback: () => void; ms: number; cancelled: boolean }[] = [];
   const tokens = options.tokens ?? ['token-1'];
   let signIns = 0;
+  let signingIn: Promise<string | null> | null = null; // calls while one is on its way share it, as the browser's
   let refreshes = 0;
   const logs: string[] = [];
   const deps: DailyBackendDeps = {
@@ -70,9 +71,13 @@ function harness(
       },
     },
     auth: {
-      async token() {
+      token() {
+        if (signingIn) return signingIn;
         const call = signIns++;
-        return options.token ? options.token(call) : tokens[Math.min(call, tokens.length - 1)];
+        const signIn = options.token ? options.token(call) : Promise.resolve(tokens[Math.min(call, tokens.length - 1)]);
+        const shared = signIn.finally(() => (signingIn = null));
+        signingIn = shared;
+        return shared;
       },
       async refresh() {
         refreshes++;
@@ -243,7 +248,7 @@ describe('sending the daily run', () => {
     expect(h.calls).toHaveLength(2);
   });
 
-  it('starts the attempt again before the run when it did not get through at the countdown', async () => {
+  it('starts the attempt again beside the run when it did not get through at the countdown', async () => {
     const h = harness({ record: startedRecord(DAY), answers: { 'start-attempt': ['offline', STARTED] } });
     h.backend.startAttempt(DAY);
     await settle();
@@ -254,31 +259,120 @@ describe('sending the daily run', () => {
     expect(h.record()?.sent).toEqual({ status: 'stored', ticks: 6 });
   });
 
-  it('sends a run on the day after when the attempt can no longer start, and the server decides', async () => {
+  it('sends the run while start-attempt is still on its way, and while it never answers', async () => {
+    const h = harness({ record: startedRecord(DAY) });
+    let answerStart: (reply: Reply) => void = () => {};
+    const post = h.backend['deps'].transport.post;
+    h.backend['deps'].transport.post = (name, body, token) => {
+      if (name !== 'start-attempt') return post(name, body, token);
+      h.calls.push({ name, body, token });
+      return new Promise((resolve) => (answerStart = resolve));
+    };
+    h.backend.startAttempt(DAY);
+    await settle();
+    h.setRecord(FINISHED);
+    h.backend.finished();
+    await settle();
+    expect(h.names()).toEqual(['start-attempt', 'submit-run']);
+    expect(h.record()?.sent).toEqual({ status: 'stored', ticks: 6 });
+    expect(h.backend.status(h.record(), DAY)).toBe('stored');
+    answerStart(ok({ status: 'alreadyStarted' })); // the run made the attempt first: nothing more to do
+    await settle();
+    expect(h.names()).toEqual(['start-attempt', 'submit-run']);
+    expect(h.timers).toHaveLength(0);
+  });
+
+  it('sends the run at once while start-attempt fails, with a start-attempt of its own beside it', async () => {
+    const h = harness({ record: startedRecord(DAY), answers: { 'start-attempt': [refused(500, 'internal')] } });
+    h.backend.startAttempt(DAY);
+    await settle();
+    h.setRecord(FINISHED);
+    h.backend.finished();
+    await settle();
+    expect(h.names()).toEqual(['start-attempt', 'start-attempt', 'submit-run']);
+    expect(h.record()?.sent).toEqual({ status: 'stored', ticks: 6 });
+    expect(h.timers).toHaveLength(0);
+  });
+
+  it('opens the board of a refused run whose countdown start failed: start-attempt sent again beside the run', async () => {
+    const h = harness({ record: startedRecord(DAY), answers: { 'start-attempt': ['offline', STARTED], 'submit-run': [refused(409, 'versionMismatch')] } });
+    const attempts = new Set<number>(); // the fake server's attempts
+    const post = h.backend['deps'].transport.post;
+    h.backend['deps'].transport.post = async (name, body, token) => {
+      const reply = await post(name, body, token);
+      if (name === 'start-attempt' && attemptDone(reply)) attempts.add(body.day as number);
+      return reply;
+    };
+    h.backend.startAttempt(DAY);
+    await settle();
+    expect(attempts.size).toBe(0);
+    h.setRecord(FINISHED);
+    h.backend.finished();
+    await settle();
+    expect(h.names()).toEqual(['start-attempt', 'start-attempt', 'submit-run']);
+    expect(h.record()?.sent).toEqual({ status: 'refused', reason: 'versionMismatch' });
+    expect([...attempts]).toEqual([DAY]);
+    expect(h.timers.filter(({ cancelled }) => !cancelled)).toHaveLength(0);
+  });
+
+  it("keeps sending a refused run's start-attempt on the retry waits until it gets through, while the daily is open", async () => {
+    let online = false;
+    const h = harness({ answers: { 'submit-run': [refused(422, 'logEnded')] } });
+    const post = h.backend['deps'].transport.post;
+    h.backend['deps'].transport.post = async (name, body, token) => {
+      if (name === 'start-attempt' && !online) {
+        h.calls.push({ name, body, token });
+        throw new TypeError('Failed to fetch');
+      }
+      return post(name, body, token);
+    };
+    const starts = () => h.names().filter((name) => name === 'start-attempt').length;
+    h.backend.open();
+    await settle();
+    expect(h.record()?.sent).toEqual({ status: 'refused', reason: 'logEnded' });
+    const first = starts();
+    expect(await h.tick()).toBe(RETRY_DELAYS_MS[0]);
+    expect(starts()).toBe(first + 1);
+    online = true;
+    expect(await h.tick()).toBe(RETRY_DELAYS_MS[1]);
+    expect(starts()).toBe(first + 2);
+    expect(await h.tick()).toBeNull(); // through: nothing more
+    expect(h.names().filter((name) => name === 'submit-run')).toHaveLength(1);
+
+    online = false;
+    const left = harness({ answers: { 'submit-run': [refused(422, 'logEnded')] } });
+    left.backend['deps'].transport.post = h.backend['deps'].transport.post;
+    left.backend.open();
+    await settle();
+    left.backend.close();
+    expect(await left.tick()).toBeNull(); // the daily left: no more tries
+  });
+
+  it('sends a run beside a start-attempt the server refuses, and the server decides', async () => {
     const h = harness({ answers: { 'start-attempt': [refused(409, 'dayOver')], 'submit-run': [STORED] } });
     h.backend.open();
     await settle();
     expect(h.names()).toEqual(['start-attempt', 'submit-run']);
     expect(h.record()?.sent?.status).toBe('stored');
     // An older server's noAttempt is no longer final: tried again, and kept once the server takes it.
-    const late = harness({ answers: { 'start-attempt': [refused(409, 'dayOver')], 'submit-run': [refused(409, 'noAttempt'), STORED] } });
+    const late = harness({ answers: { 'submit-run': [refused(409, 'noAttempt'), STORED] } });
     late.backend.open();
     await settle();
     expect(late.record()?.sent).toBeNull();
     expect(late.timers).toHaveLength(1);
     expect(await late.tick()).toBe(RETRY_DELAYS_MS[0]);
-    expect(late.names()).toEqual(['start-attempt', 'submit-run', 'submit-run']);
+    expect(late.names()).toEqual(['start-attempt', 'submit-run', 'submit-run']); // a start that got through is not sent again
     expect(late.record()?.sent).toEqual({ status: 'stored', ticks: 6 });
   });
 
   it("sends a run an older page kept as refused for noAttempt again, while the server still takes it", async () => {
     const kept = parseDailyRecord(serialiseDailyRecord({ ...FINISHED, sent: { status: 'refused', reason: 'noAttempt' } }));
-    const h = harness({ record: kept, answers: { 'start-attempt': [refused(409, 'dayOver')] } });
+    const h = harness({ record: kept });
     h.backend.open();
     await settle();
     expect(h.names()).toEqual(['start-attempt', 'submit-run']);
     expect(h.record()?.sent).toEqual({ status: 'stored', ticks: 6 });
-    const over = harness({ record: kept, answers: { 'start-attempt': [refused(409, 'dayOver')], 'submit-run': [refused(409, 'tooLate')] } });
+    const over = harness({ record: kept, answers: { 'submit-run': [refused(409, 'tooLate')] } });
     over.backend.open();
     await settle();
     expect(over.record()?.sent).toEqual({ status: 'refused', reason: 'tooLate' });
@@ -303,7 +397,7 @@ describe('sending the daily run', () => {
   });
 
   it('tries again with growing waits while the daily is open, then waits for the next open', async () => {
-    const h = harness({ answers: { 'start-attempt': ['offline'] } });
+    const h = harness({ answers: { 'submit-run': ['offline'] } });
     h.backend.open();
     await settle();
     const waits: number[] = [];
@@ -312,12 +406,13 @@ describe('sending the daily run', () => {
       if (waits.length < RETRY_DELAYS_MS.length) expect(h.backend.status(h.record(), DAY)).toBe('sending');
     }
     expect(waits).toEqual(RETRY_DELAYS_MS);
-    expect(h.calls).toHaveLength(RETRY_DELAYS_MS.length + 1);
+    const runs = () => h.names().filter((name) => name === 'submit-run');
+    expect(runs()).toHaveLength(RETRY_DELAYS_MS.length + 1);
     expect(h.backend.status(h.record(), DAY)).toBe('unavailable');
     expect(h.record()?.sent).toBeNull();
     h.backend.open();
     await settle();
-    expect(h.calls).toHaveLength(RETRY_DELAYS_MS.length + 2);
+    expect(runs()).toHaveLength(RETRY_DELAYS_MS.length + 2);
     expect(h.backend.status(h.record(), DAY)).toBe('sending');
   });
 
@@ -377,7 +472,7 @@ describe('sending the daily run', () => {
       expect(h.backend.status(h.record(), DAY)).toBe(error === 'versionMismatch' ? 'updateNeeded' : 'unavailable');
       h.backend.open();
       await settle();
-      expect(h.calls).toHaveLength(2);
+      expect(h.calls).toHaveLength(2); // the start beside the run, then nothing more
     }
   });
 
@@ -445,7 +540,7 @@ describe('sending the daily run', () => {
     expect(h.backend.status(h.record(), DAY)).toBe('unavailable');
   });
 
-  it('starts the attempt again before the run when the day was not open yet at the countdown', async () => {
+  it('sends the run when the day was not open yet at the countdown, and the server decides', async () => {
     const h = harness({ record: startedRecord(DAY), answers: { 'start-attempt': [refused(409, 'dayNotOpen'), STARTED] } });
     h.backend.startAttempt(DAY);
     await settle();
@@ -521,7 +616,7 @@ describe('sending the daily run', () => {
     const h = harness({ nickname: 'x' });
     h.backend.open();
     await settle();
-    expect(h.calls[1].body.nickname).toBe('anon');
+    expect(h.calls.find(({ name }) => name === 'submit-run')?.body.nickname).toBe('anon');
   });
 
   it('says what the status line shows', () => {

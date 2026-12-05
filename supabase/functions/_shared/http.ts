@@ -18,10 +18,14 @@ export function json(code: number, body: Record<string, unknown>): Response {
   });
 }
 
+// A Content-Length over maxBytes, read from the headers alone.
+export function declaredTooLarge(request: Request, maxBytes: number): boolean {
+  return Number(request.headers.get('content-length')) > maxBytes;
+}
+
 // The body as text, or null when it is longer than maxBytes; never reads more than maxBytes + one chunk.
 export async function readCappedBody(request: Request, maxBytes: number): Promise<string | null> {
-  const declared = Number(request.headers.get('content-length'));
-  if (declared > maxBytes) return null;
+  if (declaredTooLarge(request, maxBytes)) return null;
   if (!request.body) return '';
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -88,11 +92,24 @@ export interface Endpoint {
   now?: () => number;
 }
 
-// Order: preflight, method, body size, JSON, identity, then the handler.
+// Order: preflight, method, the token's shape, a declared body size, the token verified, then the body (capped while
+// read), JSON and the handler; nothing of the body is read for a caller without a valid token.
 export function endpoint({ maxBody, verifyUser, handle, now = Date.now }: Endpoint): (request: Request) => Promise<Response> {
   return async (request) => {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
     if (request.method !== 'POST') return json(405, { error: 'methodNotAllowed' });
+    const token = bearerToken(request);
+    if (!token) return json(401, { error: 'unauthorized' });
+    if (declaredTooLarge(request, maxBody)) return json(413, { error: 'bodyTooLarge' });
+    let userId: string | null;
+    try {
+      userId = await verifyUser(token);
+    } catch (error) {
+      if (error instanceof AuthUnavailable) return json(503, { error: 'authUnavailable' });
+      console.error(error);
+      return json(500, { error: 'internal' });
+    }
+    if (!userId) return json(401, { error: 'unauthorized' });
     const text = await readCappedBody(request, maxBody);
     if (text === null) return json(413, { error: 'bodyTooLarge' });
     let body: unknown;
@@ -101,15 +118,10 @@ export function endpoint({ maxBody, verifyUser, handle, now = Date.now }: Endpoi
     } catch {
       return json(400, { error: 'malformed' });
     }
-    const token = bearerToken(request);
-    if (!token) return json(401, { error: 'unauthorized' });
     try {
-      const userId = await verifyUser(token);
-      if (!userId) return json(401, { error: 'unauthorized' });
       const reply = await handle(body, userId, now());
       return json(reply.code, reply.body);
     } catch (error) {
-      if (error instanceof AuthUnavailable) return json(503, { error: 'authUnavailable' });
       console.error(error);
       return json(500, { error: 'internal' });
     }

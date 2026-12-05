@@ -204,7 +204,7 @@ describe('game state', () => {
   });
 
   it('drops a nickname being typed on Escape before leaving the settings', () => {
-    const typing: GameState = { kind: 'settings', selected: 0, editing: { text: 'abc', tooShort: false } };
+    const typing: GameState = { kind: 'settings', selected: 0, editing: { text: 'abc', ruleShown: false } };
     expect(pressEscape(typing)).toEqual({ kind: 'settings', selected: 0, editing: null });
   });
 
@@ -218,7 +218,7 @@ describe('game state', () => {
     const same = at(2);
     expect(selectEntry(same, 2)).toBe(same);
     expect(selectEntry(same, SETTINGS_ROWS.length)).toBe(same);
-    const typing: GameState = { kind: 'settings', selected: 0, editing: { text: 'w', tooShort: false } };
+    const typing: GameState = { kind: 'settings', selected: 0, editing: { text: 'w', ruleShown: false } };
     expect(moveSelection(typing, 1)).toBe(typing);
     expect(selectEntry(typing, 2)).toBe(typing);
   });

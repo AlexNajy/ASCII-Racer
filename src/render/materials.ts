@@ -5,6 +5,7 @@ export interface ScatterSettings {
   square: number; // m, size of one random square on a surface
   patch: number; // m, size of the patches the squares clump into
   patchiness: number; // 0 = every square on its own, 1 = patches only
+  minCells: number; // further away squares double per axis until each covers at least this many cells
 }
 
 interface GlyphSet {
@@ -32,23 +33,24 @@ const SETS = {
   trafficLight: { ramp: ' .-:=+*%#@' },
   walkSign: { ramp: ' .-:o+*%#*' },
   stopSignPole: { ramp: ' .-:=+*%#@' },
-  stopSign: { ramp: ' .-:=+*%#@' },
+  // Red is dim by brightness, so the plate is dense from level 2 up for the face to read as a solid octagon.
+  stopSign: { ramp: ' .########' },
   roadMarkings: { ramp: ' .-:=+*%#@' },
   star: { ramp: ' ..\'\'+++**' },
-  grass: { ramp: `.,.,''v"";`, scatter: { square: 0.3, patch: 4, patchiness: 0.5 } },
-  concrete: { ramp: `---==--===`, scatter: { square: 0.3, patch: 3, patchiness: 0.8 } },
+  grass: { ramp: `.,.,''v"";`, scatter: { square: 0.3, patch: 4, patchiness: 0.5, minCells: 1.5 } },
+  concrete: { ramp: `---==--===`, scatter: { square: 0.3, patch: 3, patchiness: 0.8, minCells: 2 } },
   water: { ramp: ' ~≈=oe*O6@', animated: true },
-  brick: { ramp: `=-_=-=_-=~`, edges: '|[]', scatter: { square: 0.45, patch: 5, patchiness: 0.25 } },
-  stucco: { ramp: ` .:;:;:;:;`, edges: '|[]', scatter: { square: 0.3, patch: 6, patchiness: 0.6 } },
+  brick: { ramp: `=-_=-=_-=~`, edges: '|[]', scatter: { square: 0.45, patch: 5, patchiness: 0.25, minCells: 4 } },
+  stucco: { ramp: ` .:;:;:;:;`, edges: '|[]', scatter: { square: 0.3, patch: 6, patchiness: 0.6, minCells: 4 } },
   concreteWall: { ramp: ' .:!|I%&#H', edges: '|[]' },
   glassWall: { ramp: ' .:+=+=#=+', edges: '|[]' },
-  metalWall: { ramp: ` -_=~-_=~=`, edges: '|[]', scatter: { square: 0.5, patch: 3, patchiness: 0.1 } },
+  metalWall: { ramp: ` -_=~-_=~=`, edges: '|[]', scatter: { square: 0.5, patch: 3, patchiness: 0.1, minCells: 4 } },
   windowLit: { ramp: ' .:-=+*#%@' },
   windowDark: { ramp: ' .,:;;;;;;' },
   neon: { ramp: ' .:-=+*#%@', animated: true },
-  foliage: { ramp: `.,:;'"^*,.`, scatter: { square: 0.35, patch: 2, patchiness: 0.4 } },
+  foliage: { ramp: `.,:;'"^*,.`, scatter: { square: 0.35, patch: 2, patchiness: 0.4, minCells: 1.5 } },
   awning: { ramp: ' .-~=~=~=~' },
-  roofGravel: { ramp: ` .,.:.,.:.`, scatter: { square: 0.6, patch: 5, patchiness: 0.5 } },
+  roofGravel: { ramp: ` .,.:.,.:.`, scatter: { square: 0.6, patch: 5, patchiness: 0.5, minCells: 1.5 } },
   carBody: { ramp: ' .:=+*%#&@', edges: '|[]' },
   debris: { ramp: ' .,:;+*%##' },
   driftSpark: { ramp: " .'`:+*#@@" },
@@ -104,11 +106,11 @@ export const SCATTER_SETTINGS = Object.fromEntries(
   Object.entries(SETS as Record<string, GlyphSet>).flatMap(([name, { scatter }]) => (scatter ? [[name, { ...scatter }]] : [])),
 ) as Partial<Record<Material, ScatterSettings>>;
 
-// Square, patch and patchiness per material number, for the scene shader's u_scatterParams.
+// Square, patch, patchiness and smallest square in cells per material number, for the scene shader's u_scatterParams.
 export function scatterParams(): Float32Array {
-  const params = new Float32Array(32 * 3);
+  const params = new Float32Array(32 * 4);
   for (const [name, scatter] of Object.entries(SCATTER_SETTINGS) as [Material, ScatterSettings][]) {
-    params.set([scatter.square, scatter.patch, scatter.patchiness], MATERIAL[name] * 3);
+    params.set([scatter.square, scatter.patch, scatter.patchiness, scatter.minCells], MATERIAL[name] * 4);
   }
   return params;
 }

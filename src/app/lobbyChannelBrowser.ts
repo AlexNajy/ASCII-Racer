@@ -1,13 +1,14 @@
-import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
+import type { RealtimeChannel, RealtimeClientOptions, SupabaseClient } from '@supabase/supabase-js';
 import { smallMeta } from './lobbyMember.ts';
 import type { ChannelStatus, LobbyChannel, LobbyTransport } from './lobbySession.ts';
+import { withoutOversizedMetas } from './presenceFrames.ts';
 
 // A lobby's channel over supabase-js Realtime: a public channel `lobby:<CODE>` with presence keyed by the peer id and
 // broadcast (not echoed to the sender, acknowledged by the server within ACK_TIMEOUT_MS). No sign-in: the publishable
-// key is enough for a public channel. The client is the app's one supabase-js client, loaded when a lobby opens.
-// Presence is kept here from the join and leave events (never the library's whole-state copy), only metas that pass
-// smallMeta, in the order they arrived, so a session sees the newest meta of a peer last. A handler that throws is
-// caught here, so the library's socket never sees it.
+// key is enough for a public channel. The client is the app's one supabase-js client, loaded when a lobby opens, with
+// lobbyRealtimeOptions. Presence is kept here from the join and leave events (never the library's whole-state copy),
+// only metas that pass smallMeta, in the order they arrived, so a session sees the newest meta of a peer last. A
+// handler that throws is caught here, so the library's socket never sees it.
 
 export const ACK_TIMEOUT_MS = 5_000;
 
@@ -39,6 +40,17 @@ interface PresenceEvent {
 function refOf(meta: unknown): string | null {
   const ref = typeof meta === 'object' && meta !== null ? (meta as { presence_ref?: unknown }).presence_ref : undefined;
   return typeof ref === 'string' ? ref : null;
+}
+
+// The Realtime options of every client a lobby uses: the library's own decoder, then oversized presence metas taken
+// out before its presence code copies them (presenceFrames.ts).
+export function lobbyRealtimeOptions(client: () => SupabaseClient): Pick<RealtimeClientOptions, 'decode'> {
+  return {
+    decode: (raw, done) => {
+      const { serializer } = client().realtime;
+      serializer.decode(raw, (message: unknown) => done(withoutOversizedMetas(message) as Parameters<typeof done>[0]));
+    },
+  };
 }
 
 export function lobbyTransport(client: () => Promise<SupabaseClient>, peer: string): LobbyTransport {

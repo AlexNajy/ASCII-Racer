@@ -38,16 +38,16 @@ After the fixes, 1440 × 900 at ratio 2 (2880 × 1800 px):
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | menu | 1× | 0 / 0 | 0.75 / 1.09 | 8.2 | 12, 806k | 48 | 3 (14, 7.9) |
 | drive | 1× | 0 / 0 | 0.95 / 1.41 | 8.7 | 13, 807k | 65 | 4 (24, 6.6) |
-| race | 1× | 0 / 0 | 1.20 / 1.69 | 9.5 | 14, 808k | 83 | 5 (16, 4.6) |
+| race | 1× | 0 / 0 | 1.20 / 1.69 | 9.5 | 14, 808k | 83 (49 with the collider grid, below) | 5 (16, 4.6) |
 | daily | 1× | 0 / 0 | 1.15 / 1.76 | 12.2 | 14, 970k | 84 | 5 (18, 4.2) |
 | lobby-8 (sample) | 1× | 0 / 0 | 1.20 / 1.63 | 7.7 | 21, 813k | 97 | 6 (16, 3.8) |
 | settings | 1× | 0 / 0 | 0.90 / 1.25 | 7.9 | 12, 806k | 65 | 2 (8, 6.5) |
 | garage | 1× | 0 / 0 | 0.79 / 0.98 | 5.6 | 5, 2k | 49 | 2 (8, 5.7) |
 | menu, drive, race, daily, lobby-8, settings, garage | 4× | 0 / 0 in all | (see reading it) | 6.2–10.1 | same | same | longest 12.1 |
-| lobby-host (real, 8 cars) | 1× | 0 / 0 | 0.52 / 1.03 | 13.6 | 21, 996k | 231 | 18 (46, 11.6) |
-| lobby-guest (real, 8 cars) | 1× | 0 / 0 | 0.58 / 1.39 | 14.1 | 21, 894k | 379 | 18 (59, 17.0) |
-| lobby-host | 4× | 2.1 % / 0.5 % | 2.23 / 5.47 | 13.3 | | 223 | 20 (129, 59.8) |
-| lobby-guest | 4× | 0 / 0 | 3.36 / 6.25 | 9.5 | | 387 | 11 (40, 11.2) |
+| lobby-host (real, 8 cars) | 1× | 0 / 0 | 0.52 / 1.03 | 13.6 | 21, 996k | 231 (122-142 with the grid) | 18 (46, 11.6) |
+| lobby-guest (real, 8 cars) | 1× | 0 / 0 | 0.58 / 1.39 | 14.1 | 21, 894k | 379 (141-191 with the grid) | 18 (59, 17.0) |
+| lobby-host | 4× | 2.1 % / 0.5 % | 2.23 / 5.47 | 13.3 | | 223 (117-133 with the grid) | 20 (129, 59.8) |
+| lobby-guest | 4× | 0 / 0 | 3.36 / 6.25 | 9.5 | | 387 (190-197 with the grid) | 11 (40, 11.2) |
 
 At 1920 × 1080 ratio 1 the same picture: single player 0 frames over 16.7 ms at 1× and 4×, JS p95 0.8–1.7 ms, GPU p95 2.7–9.1 ms; the real lobby host 0 / 0 and guest 0.1 % over 16.7 ms at 1× (JS p95 1.65 and 0.97 ms), 0.2 % and 0.1 % at 4×, nothing over 33 ms.
 A lobby guest did 2.2–3.0 rewinds, 14–21 replayed ticks and 70–80 predicted steps a second, at most 14 steps a call (28 once).
@@ -100,6 +100,45 @@ Three of the four real-lobby before runs fell to 30 fps (see Measuring: the rig,
 
 All 80 `npm run shots` pictures are byte-identical to before, `npm test` (reference hashes included) unchanged.
 
+### The collider grid (2026-12-03)
+
+Every tick and every frame scanned every collider (1 463 in the default city, 2 364 in a large lobby city): `collideCar`, `nearbyColliders` (`carContact.ts`) and `segmentHit` (the chase camera, the name labels); in an 8-car lobby step that was about 82 % of the time, and `collideCar`'s new `nearby` array per car and step was the largest garbage left.
+Now a 16 m grid per frozen collider list answers the same queries with the same colliders in the same order (`docs/simulation.md`, Collisions; every hash unchanged, all 87 shots byte-identical), and `collideCar` refills one array.
+In Node (scratch script, same machine): single player tick 7.7 → 1.4 µs, 8 lobby cars 68 → 13 µs (medium) and 142 → 26 µs (large), a 90-tick restore and replay 8.7 → 2.4 and 12.3 → 2.3 ms, a camera-like `segmentHit` 6.0 → 0.2 µs, the server's whole-daily replay 258 → 97 ms.
+`npm run perf -- race --lobby --sizes 1440x900@2 --no-load`, two runs before (the round 2 scout's, the tree before) and two after:
+
+| | KB allocated a frame | GC pauses in 20 s (total, longest ms) | over 16.7 / 33 ms | JS mean / p95 ms |
+| --- | --- | --- | --- | --- |
+| race, 1× | 85, 85 → 49, 49 | 5 (19, 4.4), 5 (21, 4.8) → 4 (23, 8.6), 4 (13, 5.3) | 0 / 0 in all | 1.12 / 1.70, 1.21 / 1.82 → 1.00 / 1.45, 0.98 / 1.35 |
+| lobby host, 1× | 294, 287 → 142, 122 | 23 (21, 2.4), 13 (30, 7.5) → 10 (36, 7.5), 7 (39, 12.0) | 0 / 0 in all | 0.44 / 0.76, 0.47 / 0.82 → 0.59 / 1.36, 0.55 / 1.68 |
+| lobby guest, 1× | 472, 410 → 141, 191 | 22 (24, 2.6), 12 (22, 3.0) → 7 (24, 7.1), 9 (21, 3.7) | 0 / 0 in all | 0.69 / 1.52, 0.46 / 0.79 → 0.61 / 1.81, 0.44 / 0.83 |
+| lobby host, 4× | 248, 250 → 117, 133 | 20 (160, 67.8), 24 (82, 11.3) → 8 (49, 9.9), 8 (31, 10.8) | 4.9 % / 2.2 %, 0.8 % / 0.7 % → 0.2 % / 0.1 %, 0 / 0 | worst frame 283, 133 → 50, 17 ms; long tasks 4 (91 ms), 0 → 0, 0 |
+| lobby guest, 4× | 596, 591 → 197, 190 | 27 (40, 7.2), 28 (196, 19.1) → 9 (21, 4.3), 6 (31, 8.0) | 0.9 % / 0.3 %, 0.1 % / 0 → 0 / 0, 0.1 % / 0.1 % | worst frame 67, 33 → 17, 50 ms |
+
+The host at 4× failed its budget (1 % over 33 ms) in one of the two runs before and in none after; with GC pauses down to a third and the longest under 11 ms, the remaining slow frames are the rig's (8 pages on 8 GB).
+The JS columns at 1× move within the runs' noise (the rig, see Measuring); the lobby's own step time is too small to show in them.
+
+### The city build, the heap and other cars' looks (2026-12-04)
+
+The shapes (`render/shapes.ts`) spread arrays into `push` for every vertex and `combine` (`render/models/model.ts`) copied every model number by number, nested several times over (about 30 % of a build); `models.vertices` (a plain `number[]` of doubles, 7.4 million numbers in the default city, 11.9 million in a large one) stayed on the page after the upload though nothing reads it; a lobby's other cars built their meshes in the first frame that drew them, all at once, and `carHeight` built each shape a second time.
+Now a shape writes each vertex with one `push` of plain numbers (`vertex()`), `combine` concatenates whole arrays (`concat`, at most `COMBINE_CHUNK` 4 096 models a call), `buildCityMeshes` empties `models.vertices` after the upload, and a member's look is built from the frame it appears in the lobby view, one a frame, its shape's height taken from that same build (`docs/lobbies.md`).
+The same vertices to the bit (doubles and the uploaded floats) and the same colliders in the same order for 32 cities (the default, 13 other seeds, 6 small, 6 medium and 6 large lobby cities; scratch script), and in the reviewer's wider script every car look, the garage floor, the street furniture, ponds, markings and gates as well (73 lines); all 87 shots byte-identical. `render/shapes.test.ts` now pins what a shape writes into a vertex, component by component, and one car's vertices by hash.
+The reviewer's own runs: Node build 305–317 → 204–217 ms (default), 327 → 240–250 ms (seed 7919, 24 to 27 %), 482–485 → 342–359 ms (large); heap 83.7 → 4.2 MB. The lobby join rows are the builder's alone.
+
+| | before | after |
+| --- | --- | --- |
+| city build in Node, default seed (median of 7, three processes) | 323 ms | 203 ms |
+| city build in Node, seed 7919 | 347 ms | 238 ms |
+| city build in Node, large lobby city | 528 ms | 362 ms |
+| heap after a forced GC on the menu (production build, Chrome, 3 runs) | 85.5 MB | 6.1 MB |
+| the city build's long task on first load, 1440 × 900 @ 2 | 594–701 ms | 444–470 ms |
+| a guest joining 7 cars of other looks, worst frame, 1× | 16.6 ms (7 meshes, 301 KB, in one frame) | 4.0 ms (one mesh a frame) |
+| the same at 4× CPU | 64.9 ms | 16.0 ms (a frame with no mesh built) |
+| the same, the join's city build (long task), 1× / 4× | 712 / 3 273 ms | 459 / 1 849 ms |
+
+The join was measured with 7 small pages driving in a lobby on the local stack and the measured page (1440 × 900 @ 2) joining last through the menus, frames from its Enter on the code until 9.5 s after its meshes were made; the looks are now built about 0.8 s before the first frame that draws their cars.
+What is left of the build is mostly the models' own array literals (`[...a, ...b]`) and `flatMap`s, in shops and mid-rises the most.
+
 ## Tried and dropped
 
 - Picking each cell's glyph once per cell (a pass at the cell grid's size writing atlas row and column to an integer texture, the ASCII pass only drawing it): byte-identical pictures, but the frame's GPU time did not move (race at 2880 × 1800: total p95 10.29 → 10.29 ms; the ASCII pass 3.9 → 3.4 ms plus 0.4 ms for the new pass).
@@ -121,5 +160,5 @@ All 80 `npm run shots` pictures are byte-identical to before, `npm test` (refere
 ## Not done, could be
 
 - The city is drawn whole every frame (806 000 vertices, about 1.3 ms of GPU on the M3); splitting its meshes into tiles and skipping those outside the view would not change the picture if the draw order within each mesh is kept (shots would prove it), and would save up to that much.
-- A lobby page still allocates 220–490 KB a frame, nearly all in the simulation's per-step helpers (`pushCarOut`, `nearestOnSegment`, `faceOf` and others returning small arrays), for 8 cars and the guest's replays; GC pauses stay under 17 ms unthrottled (one of 60 ms at 4× on the host).
+- A lobby page still allocates 120–200 KB a frame (after the collider grid), much of it in the simulation's per-step helpers (`pushCarOut`, `nearestOnSegment`, `faceOf` and others returning small arrays), for 8 cars and the guest's replays; GC pauses stay under 13 ms in the runs measured.
   Making them allocation-free without changing a result is possible but touches the simulation's hot paths; the reference tests would guard it.

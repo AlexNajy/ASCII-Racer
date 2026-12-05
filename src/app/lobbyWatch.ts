@@ -24,8 +24,10 @@ export function ownCarShown(inLobby: boolean, ownSlot: number): boolean {
 export const SYNCING_TEXT = 'syncing...';
 export const FULL_TEXT = 'lobby full: watching';
 
-// The panel's status line for a guest whose link to the host is open: nothing while it drives, else why it watches.
-export function watchText(running: boolean, ownSlot: number, slots: readonly (string | null)[]): string | null {
+// The panel's status line for a guest whose link to the host is open: nothing while it drives, else why it watches or,
+// held behind the host (`LobbyGuest.held`), that it waits.
+export function watchText(running: boolean, held: boolean, ownSlot: number, slots: readonly (string | null)[]): string | null {
+  if (held) return SYNCING_TEXT;
   if (running && ownSlot >= 0) return null;
   return running && slots.every((peer) => peer !== null) ? FULL_TEXT : SYNCING_TEXT;
 }

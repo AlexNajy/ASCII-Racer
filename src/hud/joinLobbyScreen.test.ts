@@ -31,6 +31,16 @@ describe('join lobby screen', () => {
     expect(text(grid)).toContain('game updated: reload');
   });
 
+  it("keeps its panel's size for the short code's line, the longest status not longer than before", () => {
+    const others = JOIN_STATUSES.filter((status) => status !== 'short').map((status) => JOIN_STATUS_TEXT[status].length);
+    expect(JOIN_STATUS_TEXT.short.length).toBeLessThanOrEqual(Math.max(...others));
+    for (const [columns, rows] of [SMALLEST, [100, 30], [213, 65]] as [number, number][]) {
+      const grid = new TextGrid(columns, rows);
+      drawJoinLobbyScreen(grid, { code: 'ABC', status: 'short' });
+      expect(text(grid)).toContain('a code has 6 characters');
+    }
+  });
+
   it('fits inside the grid at many sizes and writes every cell once', () => {
     const screens: JoinLobbyScreen[] = [{ code: '', status: null }, { code: 'ABC234', status: 'notFound' }];
     for (let columns = 20; columns <= 120; columns += 3) {

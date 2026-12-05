@@ -29,3 +29,4 @@ dist-ssr
 .claude/settings.local.json
 screenshots
 shots
+.vitest/

@@ -1,5 +1,5 @@
 import { collideCar, COLLISION_RADIUS, COLLISION_REACH, NEARBY_MARGIN, type Car, type CarSettings, type Impact } from './car.ts';
-import type { Collider } from './collision.ts';
+import { collidersIn, type Collider } from './collision.ts';
 import { MAX_PLAYERS } from './lobbySettings.ts';
 import { cos, sin } from '../math/deterministic.ts';
 
@@ -148,13 +148,7 @@ function nearbyColliders(slot: number, colliders: Collider[], x0: number, z0: nu
   const maxX = (region[o + 1] = Math.max(x0, x1) + NEARBY_SLACK);
   const minZ = (region[o + 2] = Math.min(z0, z1) - NEARBY_SLACK);
   const maxZ = (region[o + 3] = Math.max(z0, z1) + NEARBY_SLACK);
-  list.length = 0;
-  for (const collider of colliders) {
-    const { rect } = collider;
-    if (rect.maxX > minX - NEARBY_MARGIN && rect.minX < maxX + NEARBY_MARGIN && rect.maxZ > minZ - NEARBY_MARGIN && rect.minZ < maxZ + NEARBY_MARGIN) {
-      list.push(collider);
-    }
-  }
+  collidersIn(colliders, minX - NEARBY_MARGIN, maxX + NEARBY_MARGIN, minZ - NEARBY_MARGIN, maxZ + NEARBY_MARGIN, list);
   return list;
 }
 

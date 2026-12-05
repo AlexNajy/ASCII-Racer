@@ -33,7 +33,7 @@ import {
 // fit makes them ask for a snapshot. Pure: the clock, the input and the transport are given, so N clients run in
 // Node over a simulated network. Everything received is untrusted and parsed with bounds; nothing here throws on it.
 
-export const LOBBY_NET_VERSION = 2; // in every message; another one is refused
+export const LOBBY_NET_VERSION = 3; // in every message; another one is refused
 export const TICK_MS = 1000 / TICKS_PER_SECOND;
 export const MAX_PACKET_BYTES = 1_200; // the mesh's inputs channel limit (MAX_INPUTS_BYTES)
 export const MAX_CONTROL_MESSAGE_BYTES = 16_384; // and its control channel's
@@ -70,7 +70,23 @@ export const CATCH_UP_EXCESS = 12;
 export const MAX_FRAMES_PER_TICK = 8;
 export const MAX_LOCAL_TICKS_PER_PUMP = 10; // a guest's own clock drops the rest after a stall
 export const FRAME_BUFFER = 512; // frames a guest keeps ahead of the one it applies (8.5 s)
-const FRAME_HISTORY = 256; // encoded frames the host keeps for redundancy and catch-up bursts
+export const FRAME_HISTORY = 256; // encoded frames the host keeps for redundancy, catch-up bursts and fills (4.3 s)
+// Fill: a guest whose next frame is missing while one FILL_AFTER past it came (no steady packet carries it again) asks
+// the host for the frames it misses, at most MAX_FILL_FRAMES from the first; the same range again only after
+// FILL_REQUEST_GAP. The host sends the ones it still keeps on the control channel (reliable), within FILL_BYTES_LIMIT
+// per FILL_WINDOW of its ticks per guest; a gap older than its history is answered as a resync request, with a
+// snapshot within its limits. Until the frames asked for are played out, the guest catches up at once and aims its
+// inputs from the newest frame seen, and margins say nothing of its lead.
+export const FILL_AFTER = FRAME_REDUNDANCY;
+export const MAX_FILL_FRAMES = 255;
+export const FILL_REQUEST_GAP = TICKS_PER_SECOND; // over a round trip at 400 ms one way: an answer is waited for
+// A gap longer than this is answered with a snapshot while the resync limits would allow one (a snapshot catches up at
+// once, a fill steps every frame); otherwise, and always for a shorter one, it is filled.
+export const FILL_SNAPSHOT_FRAMES = TICKS_PER_SECOND / 2; // at least GAP_TICKS, so the guest takes it unasked
+export const FILL_BYTES_LIMIT = 8_192;
+export const FILL_WINDOW = TICKS_PER_SECOND;
+// A guest behind and waiting for an answer this long since its first request says so (`held`).
+export const HELD_TICKS = TICKS_PER_SECOND;
 // Input lead: a guest aims its input at the frame `lead` ticks after the one it applies next. The host tells it in
 // every packet how far ahead of the newest frame its newest input was (the margin); the guest keeps the smallest
 // margin of each LEAD_WINDOW at TARGET_MARGIN: up at once when under, down by half the excess when over by more than
@@ -85,13 +101,18 @@ export const LEAD_SETTLE = TICKS_PER_SECOND / 2; // margins right after a change
 const PERSISTENT_LATE_WINDOWS = 2;
 const ACQUIRE_TICKS = 8;
 const NO_MARGIN = -128; // the host has no input from this guest yet
+// Margins are sent clamped to ±MARGIN_LIMIT. One at the clamp says neither which input it is about (`leadFrom`) nor a
+// lead that could be taken (MAX_LEAD is less), so it isn't counted: after a long outage it was about the inputs from
+// before it and took the lead to MAX_LEAD.
+const MARGIN_LIMIT = 127;
 const INPUT_RING = 256;
 export const MAX_INPUT_AHEAD = 180; // ticks past the next frame the host takes inputs for
 export const MAX_INPUT_COUNT = 64;
-// Resync: a guest asks when a frame it needs can't come any more (GAP_TICKS of newer ones arrived), when a hash or a
-// frame doesn't fit its state, or after SNAPSHOT_WAIT local ticks without a snapshot to start from; it asks at most
-// once per RESYNC_REQUEST_GAP. The host answers one request per RESYNC_MIN_GAP, at most RESYNC_LIMIT per
-// RESYNC_WINDOW per guest, and ignores the rest: a guest that keeps asking waits, held, until the window ends.
+// Resync: a guest asks when a frame came past its buffer, when a hash or a frame doesn't fit its state, when packets
+// come but none it can use, or after SNAPSHOT_WAIT local ticks without a snapshot to start from (a gap it asks to be
+// filled, above); it asks at most once per RESYNC_REQUEST_GAP. The host answers one request per RESYNC_MIN_GAP, at most
+// RESYNC_LIMIT per RESYNC_WINDOW per guest, and ignores the rest: a guest that keeps asking waits, held, until the
+// window ends. Unasked it takes only a snapshot GAP_TICKS past its state while its next frame is missing.
 export const GAP_TICKS = FRAME_REDUNDANCY + 8;
 export const SNAPSHOT_WAIT = TICKS_PER_SECOND / 2;
 export const RESYNC_REQUEST_GAP = TICKS_PER_SECOND / 2;
@@ -127,6 +148,8 @@ const INPUTS_MESSAGE = 2;
 const RESYNC_MESSAGE = 3;
 const SNAPSHOT_MESSAGE = 4;
 const HELLO_MESSAGE = 5;
+const FILL_MESSAGE = 6;
+const FILL_BYTES = 7; // type, version, first tick u32, count
 const FRAMES_HEADER = 8; // type, version, first tick u32, count, margin i8
 const INPUTS_HEADER = 7; // type, version, newest tick u32, count
 const SNAPSHOT_HEADER = 7; // type, version, settings digest u32, slot mask
@@ -336,7 +359,7 @@ export function encodeFramesPacket(first: number, frames: readonly Uint8Array[],
 }
 
 function setMargin(bytes: Uint8Array, margin: number | null): void {
-  view(bytes).setInt8(7, margin === null ? NO_MARGIN : Math.max(-127, Math.min(127, margin)));
+  view(bytes).setInt8(7, margin === null ? NO_MARGIN : Math.max(-MARGIN_LIMIT, Math.min(MARGIN_LIMIT, margin)));
 }
 
 export type Decoded<T> = { ok: true; value: T } | { ok: false; fault: 'type' | 'version' | 'shape' };
@@ -416,6 +439,30 @@ export function decodeHello(bytes: Uint8Array): Decoded<null> {
   const head = header(bytes, HELLO_MESSAGE, 2);
   if (!head.ok) return head;
   return bytes.length === 2 ? head : SHAPE;
+}
+
+export interface FillRequest {
+  first: number; // the first tick missing
+  count: number;
+}
+
+// type, version, first tick u32, count (1 to MAX_FILL_FRAMES).
+export function encodeFillRequest(first: number, count: number): Uint8Array {
+  const bytes = new Uint8Array(FILL_BYTES);
+  bytes[0] = FILL_MESSAGE;
+  bytes[1] = LOBBY_NET_VERSION;
+  view(bytes).setUint32(2, first, true);
+  bytes[6] = count;
+  return bytes;
+}
+
+export function decodeFillRequest(bytes: Uint8Array): Decoded<FillRequest> {
+  const head = header(bytes, FILL_MESSAGE, FILL_BYTES);
+  if (!head.ok) return head;
+  const first = view(bytes).getUint32(2, true);
+  const count = bytes[6]!;
+  if (bytes.length !== FILL_BYTES || count === 0 || count > MAX_FILL_FRAMES || first + count > MAX_LOBBY_TICK) return SHAPE;
+  return { ok: true, value: { first, count } };
 }
 
 export interface Snapshot {
@@ -625,6 +672,9 @@ export interface HostStats {
   snapshotsSent: number;
   resyncsServed: number;
   resyncsRefused: number;
+  fillsServed: number;
+  fillsRefused: number; // from a non-member or closed link, for a tick not built, or past FILL_BYTES_LIMIT
+  framesFilled: number;
   hellosServed: number;
   hellosRefused: number; // from a non-member, one already in, or within HELLO_MIN_GAP of the last
   skippedTicks: number; // the host's clock jumped past debt it could never catch up
@@ -643,6 +693,8 @@ interface HostLink {
   windowStart: number;
   snapshots: number;
   lastSnapshot: number;
+  fillWindowStart: number;
+  fillBytes: number; // sent in fills since fillWindowStart
 }
 
 export class LobbyHost {
@@ -661,6 +713,9 @@ export class LobbyHost {
     snapshotsSent: 0,
     resyncsServed: 0,
     resyncsRefused: 0,
+    fillsServed: 0,
+    fillsRefused: 0,
+    framesFilled: 0,
     hellosServed: 0,
     hellosRefused: 0,
     skippedTicks: 0,
@@ -810,19 +865,55 @@ export class LobbyHost {
 
   private control(peer: string, bytes: Uint8Array): void {
     if (bytes[0] === HELLO_MESSAGE) return this.hello(peer, bytes);
+    if (bytes[0] === FILL_MESSAGE) return this.fill(peer, bytes);
     const decoded = decodeResyncRequest(bytes);
     if (!decoded.ok) return this.refuse(decoded.fault);
-    const link = this.links.get(peer);
-    if (!link || !link.open) return void this.stats.resyncsRefused++;
+    this.resync(this.links.get(peer));
+  }
+
+  private resync(link: HostLink | undefined): void {
+    if (!link || !link.open || !this.snapshotAllowed(link)) return void this.stats.resyncsRefused++;
+    link.snapshots++;
+    this.stats.resyncsServed++;
+    this.sendSnapshot(link);
+  }
+
+  // Whether the resync limits allow this guest a snapshot now.
+  private snapshotAllowed(link: HostLink): boolean {
     const tick = this.world.state.tick;
     if (tick - link.windowStart >= RESYNC_WINDOW) {
       link.windowStart = tick;
       link.snapshots = 0;
     }
-    if (link.snapshots >= RESYNC_LIMIT || tick - link.lastSnapshot < RESYNC_MIN_GAP) return void this.stats.resyncsRefused++;
-    link.snapshots++;
-    this.stats.resyncsServed++;
-    this.sendSnapshot(link);
+    return link.snapshots < RESYNC_LIMIT && tick - link.lastSnapshot >= RESYNC_MIN_GAP;
+  }
+
+  // The frames a guest missed, from the history while it has every one from the first asked for, else a snapshot.
+  private fill(peer: string, bytes: Uint8Array): void {
+    const decoded = decodeFillRequest(bytes);
+    if (!decoded.ok) return this.refuse(decoded.fault);
+    const link = this.links.get(peer);
+    const tick = this.world.state.tick;
+    const { first, count } = decoded.value;
+    if (!link || !link.open || first >= tick) return void this.stats.fillsRefused++;
+    if (first < tick - Math.min(this.built, FRAME_HISTORY)) return this.resync(link);
+    const last = Math.min(tick - 1, first + count - 1);
+    if (last - first + 1 > FILL_SNAPSHOT_FRAMES && this.snapshotAllowed(link)) return this.resync(link);
+    if (tick - link.fillWindowStart >= FILL_WINDOW) {
+      link.fillWindowStart = tick;
+      link.fillBytes = 0;
+    }
+    let size = 0;
+    for (let t = first; t <= last; t++) size += this.history[t % FRAME_HISTORY]!.length;
+    if (link.fillBytes + size > FILL_BYTES_LIMIT) return void this.stats.fillsRefused++;
+    this.stats.fillsServed++;
+    for (const packet of this.framePackets(first, last).reverse()) {
+      if (!this.deps.transport.sendControl(peer, packet.bytes)) break;
+      link.fillBytes += packet.bytes.length;
+      this.stats.framesFilled += packet.bytes[6]!;
+      this.stats.packetsSent++;
+      this.stats.bytesSent += packet.bytes.length;
+    }
   }
 
   // A guest whose link just opened: catch up the clock without polling, then poll, so it joins at the present tick.
@@ -863,6 +954,8 @@ export class LobbyHost {
       windowStart: this.world.state.tick,
       snapshots: 0,
       lastSnapshot: -Infinity,
+      fillWindowStart: this.world.state.tick,
+      fillBytes: 0,
     };
   }
 
@@ -976,8 +1069,21 @@ export class LobbyHost {
     if (this.targets.length === 0) return;
     const newest = this.world.state.tick - 1;
     const span = Math.min(Math.max(count, FRAME_REDUNDANCY), this.built, FRAME_HISTORY);
+    const packets = this.framePackets(newest - span + 1, newest);
+    for (const link of this.targets) {
+      for (const packet of packets) {
+        setMargin(packet.bytes, link.newest < 0 || !onTime ? null : link.newest - packet.newest);
+        this.deps.transport.sendInputs(link.peer, packet.bytes);
+        this.stats.packetsSent++;
+        this.stats.bytesSent += packet.bytes.length;
+      }
+    }
+  }
+
+  // The kept frames from `oldest` to `newest` in packets of consecutive frames under MAX_PACKET_BYTES, from the newest
+  // back, without a margin.
+  private framePackets(oldest: number, newest: number): { bytes: Uint8Array; newest: number }[] {
     let end = newest;
-    const oldest = newest - span + 1;
     const packets: { bytes: Uint8Array; newest: number }[] = [];
     while (end >= oldest) {
       const frames: Uint8Array[] = [];
@@ -993,14 +1099,7 @@ export class LobbyHost {
       packets.push({ bytes: encodeFramesPacket(tick + 1, frames, null), newest: end });
       end = tick;
     }
-    for (const link of this.targets) {
-      for (const packet of packets) {
-        setMargin(packet.bytes, link.newest < 0 || !onTime ? null : link.newest - packet.newest);
-        this.deps.transport.sendInputs(link.peer, packet.bytes);
-        this.stats.packetsSent++;
-        this.stats.bytesSent += packet.bytes.length;
-      }
-    }
+    return packets;
   }
 }
 
@@ -1010,6 +1109,7 @@ export interface GuestStats {
   framesApplied: number;
   snapshotsApplied: number;
   resyncRequests: number;
+  fillRequests: number;
   hellosSent: number;
   resyncReasons: Record<ResyncReason, number>;
   stalls: number; // local ticks with no frame to apply while running
@@ -1068,6 +1168,7 @@ export class LobbyGuest {
     framesApplied: 0,
     snapshotsApplied: 0,
     resyncRequests: 0,
+    fillRequests: 0,
     hellosSent: 0,
     resyncReasons: Object.fromEntries(RESYNC_REASONS.map((reason) => [reason, 0])) as Record<ResyncReason, number>,
     stalls: 0,
@@ -1108,11 +1209,17 @@ export class LobbyGuest {
   private mismatch = false; // the host's last message was of another protocol version
   private received: Received[] = Array.from({ length: FRAME_BUFFER }, () => ({ tick: -1, frame: null }));
   private newestSeen = -1;
+  private newestHeard = -1; // the newest frame tick in any packet, also past the buffer
   private overflow = false; // a frame past the buffer arrived
   private firstFrameAt = -1; // local tick
   private lastUseful = 0; // local tick a packet last brought a frame that could be applied
   private lastPacket = -1;
+  private rejoinUntil = -1; // local tick until which no resync is asked: the host's join snapshot may be on its way
   private lastRequest = -Infinity;
+  private lastFill = -Infinity;
+  private fillTo = -1; // the tick after the last fill request's range
+  private waitingSince = -1; // local tick of the first fill or resync request since a frame was last applied
+  private filling = false; // a fill was asked and its frames aren't all here and played out yet
   private lastHello = -Infinity; // local tick a hello last went out
   private startAt: number;
   private localTicks = 0;
@@ -1196,6 +1303,11 @@ export class LobbyGuest {
     return this.synced ? 'running' : 'syncing';
   }
 
+  // Behind and waiting for the host's answer for HELD_TICKS: its car doesn't answer (synced, or not).
+  held(): boolean {
+    return this.waitingSince >= 0 && this.localTicks - this.waitingSince >= HELD_TICKS;
+  }
+
   ownSlot(): number {
     return this.synced ? this.slots.indexOf(this.deps.self) : -1;
   }
@@ -1254,7 +1366,8 @@ export class LobbyGuest {
   receive(peer: string, channel: 'inputs' | 'control', bytes: Uint8Array): void {
     if (this.closed || peer !== this.deps.host) return;
     try {
-      if (channel === 'inputs') this.frames(bytes);
+      // A fill's frames come on the control channel.
+      if (channel === 'inputs' || bytes[0] === FRAMES_MESSAGE) this.frames(bytes);
       else this.snapshot(bytes);
     } catch {
       this.stats.badPackets++;
@@ -1278,6 +1391,9 @@ export class LobbyGuest {
     if (!decoded.ok) return this.refuse(decoded.fault);
     this.mismatch = false;
     const { frames, margin } = decoded.value;
+    // No frame reached it for as long as the host keeps a car whose link is down: its join's snapshot may be coming.
+    if (this.synced && this.newestHeard >= 0 && frames[0]!.tick - this.newestHeard > LINK_GRACE_TICKS) this.rejoinUntil = this.localTicks + SNAPSHOT_WAIT;
+    this.newestHeard = Math.max(this.newestHeard, frames[frames.length - 1]!.tick);
     this.lastPacket = this.localTicks;
     if (this.firstFrameAt < 0) this.firstFrameAt = this.localTicks;
     const next = this.synced ? this.world.state.tick : -1;
@@ -1322,7 +1438,9 @@ export class LobbyGuest {
   private takeSnapshot(snapshot: Snapshot): void {
     const { slots, racePeers, state } = snapshot;
     this.heldSnapshot = null;
-    if (!this.wantSnapshot && this.synced) return;
+    // Unasked, only one the frames can't reach: the join's after the host dropped the car.
+    const next = this.world.state.tick;
+    if (!this.wantSnapshot && this.synced && (this.received[next % FRAME_BUFFER]!.tick === next || state.tick - next < GAP_TICKS)) return;
     if (this.everSynced && state.tick < this.world.state.tick) return;
     // Only now its race's route: a snapshot not wanted costs no generation, and one past the budget waits.
     if (state.race && !this.affordRoute(state.race.seed, state.tick)) {
@@ -1353,10 +1471,22 @@ export class LobbyGuest {
       this.acquireUntil = -1;
     }
     this.stats.snapshotsApplied++;
+    this.waitingSince = -1;
+    this.filling = false;
     this.lastCodes.fill(NO_INPUT_CODE);
     this.pending = null;
     this.diverged = 'snapshot';
     this.deps.restored?.(this.world);
+  }
+
+  // A fill's catch-up is over. Its inputs were aimed at a confirmed tick standing still or catching up, so they reached
+  // the host late: margins about inputs given until now say nothing of the lead, as after a snapshot.
+  private filled(): void {
+    this.filling = false;
+    this.leadFrom = this.inputTick;
+    this.minMargin = Infinity;
+    this.lateWindows = 0;
+    if (!this.leadAcquired) this.acquireUntil = -1;
   }
 
   // Consecutive frames from the next tick on, up to `limit`.
@@ -1375,7 +1505,9 @@ export class LobbyGuest {
       this.stats.stalls++;
       return 0;
     }
-    if (ready - PLAYOUT_FRAMES > CATCH_UP_EXCESS) {
+    // Over once every frame asked for is here and played out.
+    if (this.filling && ready <= PLAYOUT_FRAMES && this.world.state.tick + ready >= this.fillTo) this.filled();
+    if (ready - PLAYOUT_FRAMES > CATCH_UP_EXCESS || this.filling) {
       count = Math.min(ready - PLAYOUT_FRAMES, MAX_FRAMES_PER_TICK);
       this.playoutError = 0;
       this.disturbed = true;
@@ -1432,6 +1564,7 @@ export class LobbyGuest {
       } else this.stats.ownSubstituted++;
     }
     this.observe(frame);
+    this.waitingSince = -1;
     this.stats.framesApplied++;
     this.lastStepAt = at;
     this.deps.stepped?.(world);
@@ -1621,6 +1754,7 @@ export class LobbyGuest {
     if (this.heldSnapshot) return;
     if (this.localTicks - this.lastRequest < RESYNC_REQUEST_GAP) return;
     this.lastRequest = this.localTicks;
+    if (this.waitingSince < 0) this.waitingSince = this.localTicks;
     this.stats.resyncRequests++;
     this.stats.resyncReasons[reason]++;
     this.deps.transport.sendControl(this.deps.host, encodeResyncRequest(reason));
@@ -1629,12 +1763,13 @@ export class LobbyGuest {
   // When a snapshot is needed.
   private check(): void {
     if (this.synced) {
+      if (this.localTicks < this.rejoinUntil) return;
       const next = this.world.state.tick;
       if (this.overflow) {
         this.overflow = false;
         return this.request('behind');
       }
-      if (this.received[next % FRAME_BUFFER]!.tick !== next && this.newestSeen - next >= GAP_TICKS) return this.request('gap');
+      if (this.gapped()) return this.fill(next);
       if (this.lastPacket >= 0 && this.lastPacket - this.lastUseful >= STUCK_TICKS && this.localTicks - this.lastUseful >= STUCK_TICKS) return this.request('stuck');
       return;
     }
@@ -1642,9 +1777,38 @@ export class LobbyGuest {
     this.request(this.everSynced ? 'gap' : 'join');
   }
 
+  // The frames from the first one missing up to the first one here, at most MAX_FILL_FRAMES: from `next`, or while that
+  // was asked for less than FILL_REQUEST_GAP ago, the first missing past the range asked (a second hole) if no steady
+  // packet can bring it any more.
+  private fill(next: number): void {
+    let from = next;
+    if (next < this.fillTo && this.localTicks - this.lastFill < FILL_REQUEST_GAP) {
+      from = this.fillTo;
+      while (from <= this.newestSeen - FILL_AFTER && this.received[from % FRAME_BUFFER]!.tick === from) from++;
+      if (from > this.newestSeen - FILL_AFTER) return;
+    }
+    next = from;
+    let end = next + 1;
+    while (end < this.newestSeen && end - next < MAX_FILL_FRAMES && this.received[end % FRAME_BUFFER]!.tick !== end) end++;
+    this.lastFill = this.localTicks;
+    this.fillTo = end;
+    // Margins heard since the gap began are about inputs that will reach the host late.
+    if (!this.filling) {
+      this.minMargin = Infinity;
+      this.disturbed = true;
+    }
+    this.filling = true;
+    if (this.waitingSince < 0) this.waitingSince = this.localTicks;
+    this.stats.fillRequests++;
+    this.deps.transport.sendControl(this.deps.host, encodeFillRequest(next, end - next));
+  }
+
   private sample(): boolean {
     const code = ownCode(this.deps);
-    const base = this.synced ? this.world.state.tick : this.newestSeen >= 0 ? this.newestSeen + 1 - PLAYOUT_FRAMES : null;
+    // Aimed from the newest frame seen while the confirmed state waits for a fill or catches up, as before the first
+    // snapshot: from the confirmed tick they would reach the host late.
+    const seen = this.newestSeen + 1 - PLAYOUT_FRAMES;
+    const base = this.synced ? (this.filling ? Math.max(this.world.state.tick, seen) : this.world.state.tick) : this.newestSeen >= 0 ? seen : null;
     if (base === null) return false;
     const desired = Math.min(MAX_LOBBY_TICK - 2, Math.max(0, base + this.lead));
     if (this.inputTick < 0 || desired - this.inputTick > INPUT_RING / 2) {
@@ -1685,8 +1849,16 @@ export class LobbyGuest {
     this.disturbed = false;
   }
 
+  // The next frame is missing and no steady packet can bring it any more.
+  private gapped(): boolean {
+    const next = this.world.state.tick;
+    return this.synced && this.received[next % FRAME_BUFFER]!.tick !== next && this.newestSeen - next >= FILL_AFTER;
+  }
+
+  // Margins heard through a gap or a fill's catch-up are about inputs from before the outage or aimed at a confirmed
+  // tick that was behind: they say nothing of the lead.
   private margin(margin: number, newest: number): void {
-    if (margin + newest <= this.leadFrom) return;
+    if (this.filling || this.gapped() || margin <= -MARGIN_LIMIT || margin + newest <= this.leadFrom) return;
     if (!this.leadAcquired) {
       // Taken from the smallest margin over ACQUIRE_TICKS from the first, so a slow page's bursts count.
       if (this.acquireUntil < 0) this.acquireUntil = this.localTicks + ACQUIRE_TICKS;

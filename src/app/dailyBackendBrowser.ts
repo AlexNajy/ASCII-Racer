@@ -1,9 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { fetchBoard, withDeadline, type Auth, type BackendConfig, type Timer, type Transport } from './dailyBackend.ts';
+import { fallbackStorage } from './fallbackStorage.ts';
+import { lobbyRealtimeOptions } from './lobbyChannelBrowser.ts';
 
 // The browser's pieces of the daily backend: the functions over plain fetch with exactly these headers (the functions'
 // CORS allows authorization, x-client-info, apikey and content-type), and the anonymous sign-in through supabase-js,
-// loaded the first time it is needed, never at startup. The library keeps the session in localStorage and refreshes it.
+// loaded the first time it is needed, never at startup. The library keeps the session in localStorage, in memory for the
+// page's life when localStorage takes nothing (a full disk: else every sign-in would make a new user), and refreshes it.
 
 export const REQUEST_TIMEOUT_MS = 15_000; // every request, the functions' and the library's own
 export const AUTH_TIMEOUT_MS = 20_000; // a whole sign-in or refresh, however many requests and retries the library makes
@@ -36,12 +39,19 @@ export function browserBackend(config: BackendConfig): BrowserBackend {
   let loading: Promise<SupabaseClient> | null = null;
   const client = () => {
     loading ??= import('@supabase/supabase-js')
-      .then(({ createClient }) =>
-        createClient(config.url, config.key, {
-          auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+      .then(({ createClient }) => {
+        const made: SupabaseClient = createClient(config.url, config.key, {
+          auth: {
+            persistSession: true,
+            autoRefreshToken: true,
+            detectSessionInUrl: false,
+            storage: fallbackStorage(() => window.localStorage),
+          },
           global: { fetch: timedFetch },
-        }),
-      )
+          realtime: lobbyRealtimeOptions(() => made),
+        });
+        return made;
+      })
       .catch((error: unknown) => {
         loading = null; // offline when first needed: load it again next time
         throw error;

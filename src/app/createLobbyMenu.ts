@@ -7,7 +7,7 @@ import {
   LOBBY_SIZES,
   type LobbySettings,
 } from '../game/lobbySettings.ts';
-import type { SettingsKey } from './settingsMenu.ts';
+import { typePasted, type SettingsKey } from './settingsMenu.ts';
 
 // The create lobby screen's rows and what keys and clicks do on it. Pure: main.ts builds the city when told to
 // create. The settings being edited are a LobbyDraft: a LobbySettings whose seed is null for random.
@@ -128,6 +128,12 @@ function editKey(screen: CreateLobbyScreen, edit: SeedEdit, key: SettingsKey): C
     default:
       return change(screen);
   }
+}
+
+// A paste into the seed being typed, its characters as if typed (digits, up to the seed's length); null when no seed
+// is typed, so the paste is the browser's.
+export function createLobbyPaste(screen: CreateLobbyScreen, text: unknown): CreateLobbyChange | null {
+  return screen.editing ? change(typePasted(screen, text, (typed, key) => createLobbyKey(typed, key).screen)) : null;
 }
 
 export function createLobbyKey(screen: CreateLobbyScreen, key: SettingsKey): CreateLobbyChange {

@@ -56,10 +56,10 @@ describe('settings screen', () => {
     expect(line(grid, layout.rowLines[3])).toMatch(/> glyph size .*</);
     expect(line(grid, layout.rowLines[0])).not.toContain('>');
     expect(text(grid)).toContain('left right  change');
-    drawSettingsScreen(grid, view({ editing: { text: 'Speedy 7', tooShort: false } }));
+    drawSettingsScreen(grid, view({ editing: { text: 'Speedy 7', ruleShown: false } }));
     expect(line(grid, layout.rowLines[0])).toMatch(/> nickname +Speedy 7_ +</);
     expect(text(grid)).toContain('enter  save      esc  cancel');
-    drawSettingsScreen(grid, view({ editing: { text: 'ab', tooShort: true } }));
+    drawSettingsScreen(grid, view({ editing: { text: 'ab', ruleShown: true } }));
     expect(text(grid)).toContain('3 to 12 letters, digits or spaces');
     drawSettingsScreen(grid, view({ selected: 4 }, true));
     expect(line(grid, layout.rowLines[4])).toMatch(/> fullscreen +on +</);
@@ -78,7 +78,7 @@ describe('settings screen', () => {
   });
 
   it('leaves the grid clean when the same view is drawn again', () => {
-    const views = [view(), view({ selected: 2 }), view({ editing: { text: 'abc', tooShort: true } }), view({}, true)];
+    const views = [view(), view({ selected: 2 }), view({ editing: { text: 'abc', ruleShown: true } }), view({}, true)];
     for (const size of [DEFAULT_GRID, SHOT_GRID, [60, 30] as [number, number], [40, 12] as [number, number]]) {
       for (const shown of views) {
         const grid = new TextGrid(...size);

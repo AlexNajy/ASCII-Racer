@@ -50,7 +50,7 @@ export interface HudValues {
   race?: RaceHudValues;
   lobby?: LobbyHudValues; // top left, dropped when it doesn't fit clear of the other elements
   raceLine?: string | null; // a lobby race's line for the player, under the race elements (or at the top without them)
-  board?: BoardValues | null; // a lobby race's results, top centre, full or compact, before the lobby panel
+  board?: BoardValues | null; // a lobby race's results at the top, from the centre rightwards, full or compact, before the lobby panel
   question?: { asked: boolean; texts: QuestionTexts }; // the lobby host's end-race question; the daily's is race.giveUp
 }
 
@@ -275,15 +275,18 @@ export function drawHud(grid: TextGrid, { speed, topSpeed, minimap, race, lobby,
       return false;
     };
     if (raceLine) placeLine(raceLine);
-    // Full, else compact, else one line, else none.
+    // Full, else compact, each at the top in the first place clear of everything from the centre a column at a time to
+    // the right (the lobby panel, placed after it, takes the top left); else one line, else none.
     let boardPlaced = false;
     for (const compact of board ? [false, true] : []) {
       const size = boardSize(board!, compact);
-      const rect = { left: Math.floor((grid.columns - size.width) / 2), top: MARGIN, ...size };
-      if (!inside(grid, rect) || !elements.every((other) => apart(rect, other.rect))) continue;
-      elements.push({ rect, draw: () => drawBoard(grid, rect.left, rect.top, board!, compact) });
-      boardPlaced = true;
-      break;
+      for (let left = Math.floor((grid.columns - size.width) / 2); !boardPlaced && left + size.width + MARGIN <= grid.columns; left++) {
+        const rect = { left, top: MARGIN, ...size };
+        if (!inside(grid, rect) || !elements.every((other) => apart(rect, other.rect))) continue;
+        elements.push({ rect, draw: () => drawBoard(grid, rect.left, rect.top, board!, compact) });
+        boardPlaced = true;
+      }
+      if (boardPlaced) break;
     }
     const line = board && !boardPlaced ? boardLine(board.rows) : null;
     if (line) placeLine(line);

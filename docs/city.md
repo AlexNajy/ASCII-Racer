@@ -78,6 +78,10 @@ Moved out of `CLAUDE.md` on 2026-11-29, word for word. Where a note says "above"
   Crosswalk lights (Vancouver style: walking person and hand in one spot) go on the poles at both ends of each crosswalk, on a short pole where a corner has no traffic light.
   Stop signs stand on the near right corner, just before the crosswalk (`CROSSWALK_LENGTH` is shared with `city.ts`).
   A stop sign's position is its pole; the plate hangs in front.
+  The model (`render/models/street/stopSign.ts`): a grey metal plate in the pole's material (`stopSignPole`), so seen from behind it is the pole's glyphs, and in front of it a white border, the red face and the white pixel letters in the `stopSign` set.
+  Red is dim by brightness (the face's `[0.8, 0.08, 0.08]` is 0.295, a red signal lamp at full glow 0.36), so lit only by the ambient light and moonlight the face drew as a few dim dashes that vanished against a wall.
+  Now the face glows a little (`FACE_GLOW` 0.5, retroreflective: 0.22–0.3 whichever way it faces, a red signal lamp's colour stays brighter) and the `stopSign` ramp is `#` from level 2 up, so the face draws as a solid red octagon of `#`: about 9 × 5 cells at 15 m, 4 × 2 at 30 m, two or three cells at 60 m.
+  Tried and dropped: the face in its own material, which split the cell votes of border, letters and face at 60 m, so the wall behind won cells the sign had held.
 - **Signals** (`game/signals.ts`): `signalPhase(tick, offset)` is a pure integer function: a 48 s cycle per junction (column road green with walking person then flashing hand, yellow, all red, then the same for the row road; the hand flashes 0.5 s on, 0.5 s off).
   `signalOffsets` gives each junction an offset: green waves along avenues at `WAVE_SPEED` (50 km/h) in a seeded direction with a seeded start (the column avenue wins where two cross), seeded random offsets elsewhere.
   Its generator is `blockSeed(seed, SIGNAL_SEED_INDEX)`, separate from the rest of the city.

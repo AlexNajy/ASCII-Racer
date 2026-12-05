@@ -157,6 +157,7 @@ Deno.test('daily functions end to end', async (t) => {
   const e = await signUp(); // never starts an attempt
   const f = await signUp();
   const g = await signUp();
+  const h = await signUp(); // sends a run naming a in its body
 
   await t.step('no identity: refused with 401 and nothing stored', async () => {
     const [, payload] = a.token.split('.');
@@ -249,14 +250,22 @@ Deno.test('daily functions end to end', async (t) => {
     assertEquals((await serviceRows('runs', a.id))[0].nickname, 'e2e racer');
   });
 
-  await t.step("another player's token can't submit for the first", async () => {
-    // a's run is stored: answered for a, this would be alreadyStored
+  await t.step("another player's token can't submit for the first: stored under the token's user or refused", async () => {
+    // a's run is stored: answered for a, these would be alreadyStored
     const cut = encodeLogText(driven.log.slice(0, driven.log.length - 60));
-    const { status, json } = await call('submit-run', run(cut, { user_id: a.id, userId: a.id }), as(b));
-    assertEquals([status, json], [422, { error: 'logEnded' }]);
+    const refused = await call('submit-run', run(cut, { user_id: a.id, userId: a.id }), as(b));
+    assertEquals([refused.status, refused.json], [422, { error: 'logEnded' }]);
     assertEquals(await serviceRows('runs', b.id), []);
     assertEquals(await serviceRows('attempts', b.id), []);
-    assertEquals((await serviceRows('runs', a.id))[0].ticks, driven.ticks);
+    const nickname = 'not a';
+    const stored = await call('submit-run', run(driven.text, { nickname, user_id: a.id, userId: a.id, sub: a.id }), as(h));
+    assertEquals([stored.status, stored.json], [200, { status: 'stored', ticks: driven.ticks }]);
+    const named = await rest(`runs?day=eq.${day}&nickname=eq.${encodeURIComponent(nickname)}&select=user_id,ticks`, SERVICE_KEY);
+    assertEquals(named, { status: 200, json: [{ user_id: h.id, ticks: driven.ticks }] });
+    assertEquals((await serviceRows('run_logs', h.id)).map((row) => row.log), [driven.text]);
+    assertEquals((await serviceRows('attempts', h.id)).map((row) => row.day), [day]);
+    assertEquals((await serviceRows('runs', a.id)).map((row) => [row.ticks, row.nickname]), [[driven.ticks, 'e2e racer']]);
+    assertEquals((await serviceRows('run_logs', a.id)).map((row) => row.log), [driven.text]);
   });
 
   await t.step('the worst case: a full log that never finishes', async () => {
