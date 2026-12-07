@@ -1,5 +1,5 @@
 import type { CarSettings } from '../game/car.ts';
-import type { ChaseCameraSettings } from '../game/chaseCamera.ts';
+import type { ChaseCameraSettings } from '../render/chaseCamera.ts';
 import type { CitySettings } from '../game/city.ts';
 import type { AudioStats } from '../audio/audio.ts';
 import { RACE_SOUND_KINDS, type RaceSoundKind } from '../audio/raceSounds.ts';

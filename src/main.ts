@@ -11,14 +11,15 @@ import { createAudioTuning } from './audio/tuning.ts';
 import { createDevMenu, Movement, RenderMode, type DevSettings } from './dev/menu.ts';
 import { advanceClock, capFrameSeconds, createClock, TICK_SECONDS, TICKS_PER_SECOND } from './game/clock.ts';
 import { blendCars, createCar, DEFAULT_CAR_SETTINGS, type Car, type CarSettings, type Impact } from './game/car.ts';
-import { NO_INPUT, readCarInput } from './game/carInput.ts';
-import { updateFlyCamera } from './game/flyCamera.ts';
+import { NO_INPUT } from './game/carInput.ts';
+import { readCarInput } from './input/readCarInput.ts';
+import { updateFlyCamera } from './render/flyCamera.ts';
 import {
   createChaseCamera,
   DEFAULT_CHASE_CAMERA_SETTINGS,
   updateChaseCamera,
   type ChaseCameraSettings,
-} from './game/chaseCamera.ts';
+} from './render/chaseCamera.ts';
 import { inset, SETBACK } from './game/buildings.ts';
 import { DEFAULT_CITY_SETTINGS, CURB_HEIGHT, subtract, Zone, type CitySettings, type Rect } from './game/city.ts';
 import { pushOutOfColliders } from './game/collision.ts';
@@ -131,7 +132,7 @@ import {
   trackKeyboard,
   trackKeyPress,
   trackMouse,
-} from './game/input.ts';
+} from './input/input.ts';
 import {
   createColorTarget,
   createRenderTarget,

@@ -85,7 +85,7 @@ Moved out of `CLAUDE.md` on 2026-11-29, word for word. Where a note says "above"
   In `main.ts` a capture-phase keydown listener runs ahead of every other key handler on the settings screen: it takes the screen's keys and, while the nickname is typed, every key without Ctrl or Cmd (`modifiedKeyOutcome`: Alt combinations are swallowed while typing), so W/S/F/H/backtick type or do nothing.
   The cell width has one live value, the dev menu's `cellWidth`: the screen shows and changes that (rebuilding atlas, targets and grid as the slider does, and `devMenu.refresh('cellWidth')` moves the slider), the slider stores it too; `cell=` wins at startup and is never stored.
   The stored cell width applies before the first frame; volume and mute drive the master gain (Sound, below).
-  Fullscreen is the real `document.fullscreenElement`, read every frame, switched with `toggleFullscreen` (`game/input.ts`, quiet where unavailable), not stored.
+  Fullscreen is the real `document.fullscreenElement`, read every frame, switched with `toggleFullscreen` (`input/input.ts`, quiet where unavailable), not stored.
   Behind the screen the menu's flight keeps going, the car hidden.
   Under `shot` (or `tick`) settings are neither loaded nor saved, so shots always show the defaults.
 - Garage (`app/garageMenu.ts`, `hud/garageScreen.ts`, `render/garage.ts`): the `garage` state from the menu's `garage` entry, Esc back to the menu with it selected.

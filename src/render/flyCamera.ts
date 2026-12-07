@@ -1,6 +1,6 @@
 import type { Vec3 } from '../math/mat4.ts';
-import type { Camera } from '../render/camera.ts';
-import { isKeyDown, takeMouseMovement } from './input.ts';
+import type { Camera } from './camera.ts';
+import { isKeyDown, takeMouseMovement } from '../input/input.ts';
 
 const FLY_SPEED = 5; // world units per second
 const BOOST_MULTIPLIER = 5;
