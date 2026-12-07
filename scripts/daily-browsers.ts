@@ -2,7 +2,8 @@
 // plays it: the site built against the stack, the menu, Enter to the pre-race screen, Enter to the countdown, today's
 // route driven to the finish through real key events (the test driver run on what the page shows), the results with
 // the server's time and the board, share copying the text, and a reload finding the try used; then a page whose
-// localStorage is full sending a finished run with one sign-up. Waits on conditions, never on fixed sleeps.
+// localStorage is full sending a finished run with one sign-up, and a try given up after its countdown's start-attempt
+// was lost, started on the results once the network is back. Waits on conditions, never on fixed sleeps.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -104,6 +105,18 @@ async function until(page: Page, what: string, condition: (arg: any) => unknown,
   } catch (error) {
     const state = await debug(page).then((d) => JSON.stringify({ state: d.state, race: d.race, daily: d.daily && { ...d.daily, log: undefined } })).catch(String);
     throw new Error(`waiting for ${what}: ${(error as Error).message}\npage: ${state}\npage errors: ${JSON.stringify(errors)}`);
+  }
+}
+
+// The same for a condition on the test's side (what the routes saw), polled here.
+async function untilHere(page: Page, what: string, condition: () => boolean, timeout = WAIT_MS): Promise<void> {
+  const end = Date.now() + timeout;
+  while (!condition()) {
+    if (Date.now() > end) {
+      const state = await debug(page).then((d) => JSON.stringify({ state: d.state, daily: d.daily && { ...d.daily, log: undefined } })).catch(String);
+      throw new Error(`waiting for ${what}: timed out after ${timeout} ms\npage: ${state}\npage errors: ${JSON.stringify(errors)}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
 
@@ -319,6 +332,49 @@ test('a full localStorage: one sign-up for the page, the finished run sent and o
   assert.equal(signUps, 1, 'one anonymous sign-up for the page');
   const session = await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('sb-')));
   assert.deepEqual(session, [], 'the session was kept in memory');
+  assert.deepEqual(errors, [], 'no page error');
+  await context.close();
+});
+
+test("a try given up after the countdown's start-attempt was lost: started again once online, and the board shown", { timeout: TEST_MS }, async (t) => {
+  const left = minutesLeftIfTooFew();
+  if (left !== null) {
+    t.skip(`${left} min to 00:00 UTC, less than the test may take: the day would change during it`);
+    return;
+  }
+  const context = await browser!.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: PIXEL_RATIO });
+  let offline = true;
+  const starts: string[] = [];
+  await context.route('**/functions/v1/start-attempt', (route) => {
+    starts.push(offline ? 'lost' : 'sent');
+    return offline ? route.abort('internetdisconnected') : route.continue();
+  });
+  const page = await context.newPage();
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(`${origin}/?lobby=debug&nocity=1`);
+  await ready(page);
+  await pressEnter(page);
+  await until(page, 'the pre-race screen', () => (window as any).lobbyDebug().state.kind === 'preRace');
+  await pressEnter(page);
+  await until(page, 'the countdown', () => (window as any).lobbyDebug().race?.phase === 'countdown');
+  const day: number = (await debug(page)).daily.day;
+  await page.keyboard.press('Escape');
+  await until(page, 'the give-up question', () => (window as any).lobbyHudText().join('\n').includes('give up'));
+  await pressEnter(page);
+  await until(page, 'the daily results', () => (window as any).lobbyDebug().state.kind === 'dailyResults');
+  await untilHere(page, "the countdown's start-attempt lost", () => starts.length > 0);
+  assert.deepEqual(starts.filter((start) => start === 'sent'), [], 'nothing got through while offline');
+  assert.equal((await debug(page)).daily.status, 'didNotFinish');
+  offline = false;
+  await until(page, 'the board without a rank', () => {
+    const text = (window as any).lobbyHudText().join('\n');
+    return !text.includes('leaderboard unavailable') && (/\d+ players?/.test(text) || text.includes('no finished runs yet')) && !/#\d+ of \d+/.test(text);
+  });
+  const user = await dailyUser(page);
+  assert.ok(user, 'the page is signed in');
+  assert.deepEqual((await serviceRows(`attempts?user_id=eq.${user}&select=day`)).map((row) => row.day), [day]);
+  assert.deepEqual(await serviceRows(`runs?user_id=eq.${user}&select=day`), []);
+  console.log(`did not finish: start-attempt ${starts.join(', ')}`);
   assert.deepEqual(errors, [], 'no page error');
   await context.close();
 });

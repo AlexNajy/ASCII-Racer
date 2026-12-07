@@ -64,6 +64,8 @@ describe('a daily raced offline, sent the next day, against the real handlers', 
       write: (next) => (record = mergeForStore(record, next, DAY)),
       nickname: () => 'racer one',
       log: () => undefined,
+      today: () => Math.floor((now - DAILY_EPOCH) / MS_PER_DAY),
+      attemptStarted: () => undefined,
     });
 
     backend.open();

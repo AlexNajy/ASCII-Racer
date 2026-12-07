@@ -49,6 +49,7 @@ function harness(
     tokens?: (string | null)[];
     token?: (call: number) => Promise<string | null>;
     nickname?: string;
+    today?: number;
   } = {},
 ) {
   let stored: DailyRecord | null = options.record === undefined ? FINISHED : options.record;
@@ -60,6 +61,7 @@ function harness(
   let signingIn: Promise<string | null> | null = null; // calls while one is on its way share it, as the browser's
   let refreshes = 0;
   const logs: string[] = [];
+  const startedDays: number[] = [];
   const deps: DailyBackendDeps = {
     transport: {
       async post(name, body, token) {
@@ -95,6 +97,8 @@ function harness(
     write: (record) => (stored = mergeForStore(stored, record, DAY)),
     nickname: () => options.nickname ?? 'racer one',
     log: (message) => logs.push(message),
+    today: () => options.today ?? DAY,
+    attemptStarted: (day) => startedDays.push(day),
   };
   const backend = new DailyBackend(deps);
   return {
@@ -102,6 +106,7 @@ function harness(
     calls,
     timers,
     logs,
+    startedDays,
     record: () => stored,
     setRecord: (record: DailyRecord | null) => (stored = record),
     signIns: () => signIns,
@@ -208,6 +213,10 @@ describe("the server's answers", () => {
     expect(attemptDone(refused(401, 'unauthorized'))).toBe(false);
     expect(attemptDone(refused(500, 'internal'))).toBe(false);
     expect(attemptDone(refused(503, 'authUnavailable'))).toBe(false);
+    expect(attemptDone(refused(413, 'bodyTooLarge'))).toBe(true);
+    // A gateway's 4xx carries none of the function's reasons: tried again.
+    for (const status of [404, 408, 429]) expect(attemptDone({ status, body: null })).toBe(false);
+    expect(attemptDone(refused(404, 'not found'))).toBe(false);
   });
 
   it('sends the nickname of the settings, or the default when it is not a valid one', () => {
@@ -502,15 +511,153 @@ describe('sending the daily run', () => {
     expect(h.backend.status(h.record(), DAY)).toBe('stored');
   });
 
-  it('only signs in when there is nothing to send', async () => {
-    for (const record of [null, startedRecord(DAY), didNotFinishRecord(DAY), { ...FINISHED, log: null }, { ...FINISHED, version: null }]) {
+  it('only signs in when there is nothing to send, and starts the attempt of a used try without a run', async () => {
+    const open = harness({ record: null });
+    open.backend.open();
+    await settle();
+    expect(open.calls).toHaveLength(0);
+    expect(open.signIns()).toBe(1);
+    for (const record of [startedRecord(DAY), didNotFinishRecord(DAY), { ...FINISHED, log: null }, { ...FINISHED, version: null }]) {
       const h = harness({ record });
       h.backend.open();
       await settle();
-      expect(h.calls).toHaveLength(0);
+      expect(h.names()).toEqual(['start-attempt']);
       expect(h.signIns()).toBe(1);
       expect(h.backend.status(h.record(), DAY)).toBe('unavailable');
     }
+  });
+
+  it("gives a did-not-finish whose countdown start was lost its attempt when the daily opens, retried until through", async () => {
+    const h = harness({ record: startedRecord(DAY), answers: { 'start-attempt': ['offline', 'offline', refused(502, 'bad gateway'), STARTED] } });
+    h.backend.startAttempt(DAY);
+    await settle();
+    h.setRecord(didNotFinishRecord(DAY)); // given up
+    h.backend.open();
+    await settle();
+    expect(h.names()).toEqual(['start-attempt', 'start-attempt']);
+    expect(h.startedDays).toEqual([]);
+    expect(await h.tick()).toBe(RETRY_DELAYS_MS[0]);
+    expect(await h.tick()).toBe(RETRY_DELAYS_MS[1]);
+    expect(h.names()).toEqual(['start-attempt', 'start-attempt', 'start-attempt', 'start-attempt']);
+    expect(h.startedDays).toEqual([DAY]); // the board is fetched again
+    expect(await h.tick()).toBeNull();
+    h.backend.close();
+    h.backend.open();
+    await settle();
+    expect(h.calls).toHaveLength(4); // through on this page: never again
+    expect(h.names()).not.toContain('submit-run');
+  });
+
+  it("keeps one start-attempt series and one request at a time across opens, and stops when the daily is left", async () => {
+    let answer: (reply: Reply) => void = () => {};
+    const h = harness({ record: didNotFinishRecord(DAY) });
+    h.backend['deps'].transport.post = (name, body, token) => {
+      h.calls.push({ name, body, token });
+      return new Promise((resolve) => (answer = resolve));
+    };
+    h.backend.open();
+    await settle();
+    h.backend.open();
+    await settle();
+    expect(h.calls).toHaveLength(1);
+    answer(refused(500, 'internal'));
+    await settle();
+    expect(h.timers.filter(({ cancelled }) => !cancelled)).toHaveLength(1);
+    h.backend.open();
+    await settle();
+    expect(h.calls).toHaveLength(1);
+    h.backend.close();
+    expect(await h.tick()).toBeNull();
+  });
+
+  for (const waiting of ['its timer', 'its request'] as const) {
+    it(`starts the shown day's attempt on open while yesterday's series waits on ${waiting}, and both get through`, async () => {
+      let offline = true;
+      const held: { answer: ((reply: Reply) => void) | null } = { answer: null }; // yesterday's first request
+      const h = harness({ record: didNotFinishRecord(DAY - 1) });
+      h.backend['deps'].transport.post = (name, body, token) => {
+        h.calls.push({ name, body, token });
+        if (waiting === 'its request' && body.day === DAY - 1 && !held.answer) return new Promise((resolve) => (held.answer = resolve));
+        return offline ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve(STARTED);
+      };
+      const days = () => h.calls.map(({ body }) => body.day);
+      h.backend.open(); // the pre-race screen: yesterday's try
+      await settle();
+      h.setRecord(startedRecord(DAY));
+      h.backend.startAttempt(DAY); // the countdown's start, lost
+      await settle();
+      h.setRecord(didNotFinishRecord(DAY)); // given up: the results
+      h.backend.open();
+      await settle();
+      expect(days().filter((day) => day === DAY)).toHaveLength(2);
+      offline = false;
+      held.answer?.({ status: 503, body: { error: 'authUnavailable' } });
+      await settle();
+      while ((await h.tick()) !== null);
+      expect([...new Set(h.startedDays)].sort()).toEqual([DAY - 1, DAY]);
+      const pending = h.calls.length;
+      h.backend.close();
+      h.backend.open();
+      await settle();
+      expect(h.calls).toHaveLength(pending); // both through: nothing more
+    });
+  }
+
+  it('keeps one series per day, and leaves no timer once the daily is left', async () => {
+    const h = harness({ record: didNotFinishRecord(DAY - 1), answers: { 'start-attempt': ['offline'] } });
+    h.backend.open();
+    await settle();
+    h.setRecord(didNotFinishRecord(DAY));
+    h.backend.open();
+    h.backend.open();
+    await settle();
+    expect(h.timers.filter(({ cancelled }) => !cancelled).map(({ ms }) => ms)).toEqual([RETRY_DELAYS_MS[0], RETRY_DELAYS_MS[0]]);
+    expect(h.calls).toHaveLength(2);
+    h.backend.close();
+    expect(await h.tick()).toBeNull();
+  });
+
+  it("tries a start-attempt again on a 4xx without the function's reason, never on the function's final refusals", async () => {
+    for (const reply of [{ status: 404, body: null }, { status: 408, body: null }, refused(429, 'too many'), { status: 404, body: { message: 'not found' } }]) {
+      const h = harness({ record: didNotFinishRecord(DAY), answers: { 'start-attempt': [reply, STARTED] } });
+      h.backend.open();
+      await settle();
+      expect(await h.tick()).toBe(RETRY_DELAYS_MS[0]);
+      expect(h.names()).toEqual(['start-attempt', 'start-attempt']);
+      expect(h.startedDays).toEqual([DAY]);
+    }
+    for (const reply of [refused(409, 'dayOver'), refused(400, 'malformed'), refused(413, 'bodyTooLarge'), ok({ status: 'alreadyStarted' })]) {
+      const h = harness({ record: didNotFinishRecord(DAY), answers: { 'start-attempt': [reply] } });
+      h.backend.open();
+      await settle();
+      expect(h.names()).toEqual(['start-attempt']);
+      expect(h.timers).toHaveLength(0);
+      expect(h.startedDays).toEqual(reply.status === 200 ? [DAY] : []);
+    }
+  });
+
+  it('sends no start for a try of a day the server no longer takes, nor for a run the server stored', async () => {
+    const old = harness({ record: didNotFinishRecord(DAY - 2) });
+    old.backend.open();
+    await settle();
+    expect(old.calls).toHaveLength(0);
+    const yesterday = harness({ record: didNotFinishRecord(DAY - 1) });
+    yesterday.backend.open();
+    await settle();
+    expect(yesterday.names()).toEqual(['start-attempt']);
+    const stored = harness({ record: { ...FINISHED, sent: { status: 'stored', ticks: 6 } } });
+    stored.backend.open();
+    await settle();
+    expect(stored.calls).toHaveLength(0);
+  });
+
+  it('starts the attempt of a run refused on an earlier page when the daily opens', async () => {
+    const h = harness({ record: { ...FINISHED, sent: { status: 'refused', reason: 'logEnded' } }, answers: { 'start-attempt': ['offline', STARTED] } });
+    h.backend.open();
+    await settle();
+    expect(await h.tick()).toBe(RETRY_DELAYS_MS[0]);
+    expect(h.names()).toEqual(['start-attempt', 'start-attempt']);
+    expect(h.startedDays).toEqual([DAY]);
   });
 
   it('refuses a run driven with an older simulation version without sending it', async () => {

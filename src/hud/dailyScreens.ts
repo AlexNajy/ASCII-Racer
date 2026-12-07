@@ -304,7 +304,7 @@ function dailyResultsScreen(screen: DailyResultsScreen): ListScreen {
 }
 
 const RANK_COLOR = 0xffd070;
-export const FIRST_TEXT = 'the first to finish today';
+export const FIRST_TEXT = 'the first to finish';
 const NOT_RECORDED_TEXT = 'run not recorded';
 
 export function rankText(board: DailyResults): string | null {

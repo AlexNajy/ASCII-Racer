@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CAP_PERCENTILE, RESULT_BUCKETS, TOP_ROWS } from '../app/dailyResults';
+import { CAP_PERCENTILE, MAX_RESULT_COUNT, RESULT_BUCKETS, TOP_ROWS } from '../app/dailyResults';
 import { NICKNAME_MAX, NICKNAME_MIN, validNickname } from '../app/settings';
 import { MAX_LOG_TEXT, MAX_RUN_TICKS } from './inputLog';
 
@@ -55,5 +55,10 @@ describe('database rules copied from the game', () => {
     expect(constant('top_rows')).toBe(TOP_ROWS);
     expect(constant('buckets')).toBe(RESULT_BUCKETS);
     expect(constant('cap_percentile')).toBe(CAP_PERCENTILE);
+  });
+
+  it("daily_results' count is an integer, the largest MAX_RESULT_COUNT", () => {
+    expect(sql).toMatch(/\n  total integer;\n/);
+    expect(MAX_RESULT_COUNT).toBe(2 ** 31 - 1); // PostgreSQL's integer
   });
 });

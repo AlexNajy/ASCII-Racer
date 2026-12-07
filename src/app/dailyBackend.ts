@@ -46,6 +46,16 @@ export interface Auth {
   refresh(): Promise<string | null>; // a fresh token after the server said unauthorized; null on failure
 }
 
+// Whether a failed refresh was refused by the auth server itself (the refresh token unknown, the session or user gone),
+// as auth-js reports it: an AuthApiError or a session missing, with a 4xx but a timeout or a rate limit. No answer, a
+// timeout, a 5xx or an answer that isn't the auth server's JSON are not.
+export function refusedByAuth(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const { name, status } = error as { name?: unknown; status?: unknown };
+  if (name !== 'AuthApiError' && name !== 'AuthSessionMissingError') return false;
+  return typeof status === 'number' && status >= 400 && status < 500 && status !== REQUEST_TIMEOUT && status !== TOO_MANY_REQUESTS;
+}
+
 export interface Timer {
   set(callback: () => void, ms: number): () => void; // returns its cancel
 }
@@ -72,6 +82,8 @@ export const FINAL_REFUSALS = [
 ] as const;
 
 const UNAUTHORIZED = 401;
+const REQUEST_TIMEOUT = 408;
+const TOO_MANY_REQUESTS = 429;
 
 // The promise's value, or `fallback` once `ms` have passed without one.
 export function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T, timer: Timer): Promise<T> {
@@ -118,16 +130,21 @@ export function submitOutcome(reply: Reply): Outcome {
   return { retry: error ?? `status ${status}` };
 }
 
-// start-attempt: done when the server answered for good (started, already started, or a refusal sending again can't
-// change); a missing answer, an error of the server, a sign-in left unauthorized, a day not open yet (this clock ahead
-// of the server's) and a 200 that isn't the server's answer are not, and it is sent again beside each send of the run
-// and, after the run is refused, on the retry waits (a refused run makes no attempt, and without one no board).
+// start-attempt's own refusals that sending again can never change.
+export const FINAL_START_REFUSALS = ['dayOver', 'malformed', 'bodyTooLarge'] as const;
+
+// start-attempt: done when the function answered for good (started, already started, or one of its own refusals
+// sending again can't change); anything else (no answer, an error of the server, a sign-in left unauthorized, a day
+// not open yet, a 4xx of a gateway without the function's reason, a 200 that isn't the function's answer) is not.
 export function attemptDone(reply: Reply): boolean {
-  if (reply.status === 200) {
-    const status = typeof reply.body === 'object' && reply.body !== null ? (reply.body as { status?: unknown }).status : undefined;
-    return status === 'started' || status === 'alreadyStarted';
-  }
-  return reply.status >= 400 && reply.status < 500 && reply.status !== UNAUTHORIZED && errorOf(reply.body) !== 'dayNotOpen';
+  if (reply.status === 200) return startedReply(reply);
+  const error = errorOf(reply.body);
+  return reply.status >= 400 && reply.status < 500 && FINAL_START_REFUSALS.some((name) => name === error);
+}
+
+function startedReply(reply: Reply): boolean {
+  const status = typeof reply.body === 'object' && reply.body !== null ? (reply.body as { status?: unknown }).status : undefined;
+  return reply.status === 200 && (status === 'started' || status === 'alreadyStarted');
 }
 
 export interface DailyBackendDeps {
@@ -138,6 +155,8 @@ export interface DailyBackendDeps {
   write(record: DailyRecord): void; // stores it by the record's rules (mergeForStore)
   nickname(): string; // the settings' nickname
   log(message: string): void; // reasons and statuses only, never a token or a log
+  today(): number; // the day number of this browser's clock
+  attemptStarted(day: number): void; // the server has the player's attempt of `day`: its board is open to them
 }
 
 // A finished run with a log that the server has not answered for good yet.
@@ -158,19 +177,26 @@ export class DailyBackend {
   private current: DailyRecord | null = null; // the run being sent, or waiting for its retry
   private tries = 0;
   private cancelRetry: (() => void) | null = null;
-  private cancelStart: (() => void) | null = null; // the next start-attempt after the run was refused
+  // Per day, the start-attempt series running until one gets through: the cancel of its next try's timer, null while
+  // its request is on the way.
+  private readonly starting = new Map<number, (() => void) | null>();
   private active = false;
 
   constructor(deps: DailyBackendDeps) {
     this.deps = deps;
   }
 
-  // The daily is opened (pre-race screen or results): sign in in the background, send a run not sent yet, and keep
-  // trying while it stays open.
+  // The daily is opened (pre-race screen or results): sign in in the background, send a run not sent yet, start the
+  // attempt of a used try if no start got through on this page, and keep trying both while it stays open.
   open(): void {
     this.active = true;
     if (!this.sending && !this.cancelRetry) this.tries = 0; // a series of retries already running carries on
-    if (!sendable(this.deps.record())) void this.deps.auth.token().catch(() => null);
+    const record = this.deps.record();
+    if (!sendable(record)) {
+      void this.deps.auth.token().catch(() => null);
+      // A sendable run sends its start beside it; a stored run made its attempt on the server.
+      if (record && record.sent?.status !== 'stored' && record.day >= this.deps.today() - 1) this.startSeries(record.day);
+    }
     this.send();
   }
 
@@ -179,8 +205,11 @@ export class DailyBackend {
     this.active = false;
     this.cancelRetry?.();
     this.cancelRetry = null;
-    this.cancelStart?.();
-    this.cancelStart = null;
+    for (const [day, cancel] of this.starting) {
+      if (!cancel) continue; // its request still finishes, and the series ends there
+      cancel();
+      this.starting.delete(day);
+    }
   }
 
   // The countdown started: the try is used, tell the server in the background.
@@ -207,7 +236,10 @@ export class DailyBackend {
     const known = this.attempts.get(day);
     if (known) return known;
     const trying = this.authorized((token) => this.deps.transport.post('start-attempt', { day }, token))
-      .then((reply) => reply !== null && attemptDone(reply))
+      .then((reply) => {
+        if (reply !== null && startedReply(reply)) this.deps.attemptStarted(day);
+        return reply !== null && attemptDone(reply);
+      })
       .catch(() => false)
       .then((done) => {
         if (!done) this.attempts.delete(day);
@@ -278,7 +310,7 @@ export class DailyBackend {
       }
       this.deps.log(sent.status === 'stored' ? 'daily: run stored' : `daily: run refused (${sent.reason})`);
       this.deps.write({ ...record, sent });
-      if (sent.status === 'refused') void this.startAfterRefusal(record.day, 0);
+      if (sent.status === 'refused') this.startSeries(record.day);
       return;
     }
     this.tries++;
@@ -290,14 +322,31 @@ export class DailyBackend {
     }, RETRY_DELAYS_MS[this.tries - 1]);
   }
 
-  // Until start-attempt gets through, on the run's retry waits while the daily stays open.
-  private async startAfterRefusal(day: number, tries: number): Promise<void> {
-    if ((await this.attempt(day)) || !this.active || tries >= RETRY_DELAYS_MS.length) return;
-    this.cancelStart?.();
-    this.cancelStart = this.deps.timer.set(() => {
-      this.cancelStart = null;
-      if (this.active) void this.startAfterRefusal(day, tries + 1);
-    }, RETRY_DELAYS_MS[tries]);
+  // Until start-attempt gets through, on the retry waits while the daily stays open: after a refused run (which makes
+  // no attempt) and for a try opened without a run to send (a did-not-finish whose countdown start was lost). One
+  // series per day; a day whose series is running keeps it.
+  private startSeries(day: number): void {
+    if (this.starting.has(day)) return;
+    this.starting.set(day, null);
+    void this.keepStarting(day, 0);
+  }
+
+  private async keepStarting(day: number, tries: number): Promise<void> {
+    if ((await this.attempt(day)) || !this.active || tries >= RETRY_DELAYS_MS.length) {
+      this.starting.delete(day);
+      return;
+    }
+    this.starting.set(
+      day,
+      this.deps.timer.set(() => {
+        if (!this.active) {
+          this.starting.delete(day);
+          return;
+        }
+        this.starting.set(day, null);
+        void this.keepStarting(day, tries + 1);
+      }, RETRY_DELAYS_MS[tries]),
+    );
   }
 }
 
@@ -376,7 +425,7 @@ export class ResultsBoard {
     this.cancelRefresh = null;
   }
 
-  // The player's run of `day` was stored: its rank is on the board now.
+  // The player's run of `day` was stored, or their attempt reached the server: the board has them now.
   stored(day: number): void {
     if (this.shown === day) this.request();
   }

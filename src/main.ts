@@ -551,6 +551,8 @@ const dailyBackend = createDailyBackend(backendSettings, () => ({
   },
   nickname: () => playerSettings.nickname,
   log: (message) => console.log(message),
+  today: () => dayNumber(now()),
+  attemptStarted: (day) => resultsBoard?.stored(day),
 }));
 // The daily results' leaderboard, fetched while the results are open; a board that changes redraws the whole text
 // layer, as its layout may differ.

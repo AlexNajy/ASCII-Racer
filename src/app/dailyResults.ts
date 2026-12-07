@@ -7,6 +7,8 @@ import { validNickname } from './nickname.ts';
 export const TOP_ROWS = 10;
 export const RESULT_BUCKETS = 48;
 export const CAP_PERCENTILE = 95;
+// daily_results counts into an `integer`: no count, rank or bucket can be larger.
+export const MAX_RESULT_COUNT = 2 ** 31 - 1;
 
 export interface OwnResult {
   ticks: number;
@@ -98,7 +100,7 @@ function parseHistogram(value: unknown, count: number): Histogram | null {
 // Unknown fields are ignored; anything missing, of the wrong type, out of range or inconsistent gives null.
 export function parseDailyResults(json: unknown): DailyResults | null {
   const fields = object(json);
-  if (!fields || !integer(fields.count, 0, Number.MAX_SAFE_INTEGER)) return null;
+  if (!fields || !integer(fields.count, 0, MAX_RESULT_COUNT)) return null;
   const count = fields.count;
   const own = fields.own === null ? null : parseOwn(fields.own, count);
   if (own === null && fields.own !== null) return null;
