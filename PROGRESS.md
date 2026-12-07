@@ -950,3 +950,7 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
 - Shots: 89 (new `garage-tall`, 800 × 1000). Against the base only `park` differs; the builder's two runs and the reviewer's one byte-identical. Looked at by the lead: `park` (the pond whole, the path ending at its shore), `garage-tall`, the van side-on at 500 × 1000 (whole, about 20 px to spare), a crash frame.
 - Checked by the lead: `npm run check` (100 files, 1445 tests), the diff of `main.ts`, `game/` and `ground.ts` read.
 - Decision in `SPEC.md`. The battery was at 15 % at this commit. Next: the daily (the first sub-step).
+
+## 2026-12-06: step 23, the daily: a builder started on a nearly empty battery
+
+- A builder (opus) was started on the first sub-step (the daily's start after a did-not-finish, a dead session, the board's bounds, `the first to finish`) with the battery at 14 %. If the Mac went off before the next entry: uncommitted changes in the tree are that builder's half-done work, unreviewed; discard them (`git checkout . && git clean -fd src docs scripts supabase`) and brief the sub-step again. Everything before this entry is committed and pushed.
