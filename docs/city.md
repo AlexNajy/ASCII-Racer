@@ -107,4 +107,5 @@ Moved out of `CLAUDE.md` on 2026-11-29, word for word. Where a note says "above"
   Curb sides are concrete grey (`withSideColor`).
   Supermarket and parking lot are lots (`game/lots.ts`): only a sidewalk ring with an 11 m entrance gap is raised, plus the supermarket's store half; inside, the road slab shows at road level.
   Parking lot entrances face the city centre, supermarket entrances the car park side.
-- A pond (`flatDisc`, animated `water` set) sits in the middle of the park; `POND_RADIUS` is in `game/park.ts`, so the trees keep clear of it.
+- A pond (`flatDisc` of `POND_SIDES` sides, animated `water` set) sits in the middle of the park; `POND_RADIUS` and `POND_SIDES` are in `game/park.ts`, so the trees keep clear of it.
+  Four paths (`parkPaths` in `props/openLots.ts`, `PARK_PATH_WIDTH` wide, no colliders) run from the middle of each side and stop at the pond's shore (`PARK_PATH_END`: they overlap it slightly, 3 cm at their corners and about 23 cm in the middle of each end, since the pond has a corner on each axis, so no grass shows between path and pond); trees and lamps read their own clearances, not the paths' rectangles.

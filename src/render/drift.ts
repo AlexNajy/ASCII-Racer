@@ -1,7 +1,6 @@
-import { CAR_LENGTH, CAR_WIDTH, type Car } from '../game/car.ts';
+import type { Car } from '../game/car.ts';
+import { AXLE, WHEEL_TRACK } from './models/car.ts';
 
-const REAR_AXLE = CAR_LENGTH / 2 - 0.9; // m behind the centre
-const WHEEL_TRACK = CAR_WIDTH / 2 - 0.25; // m either side of the centre line
 // Sideways speed above which the tyres throw drift particles, m/s.
 export const DRIFT_SLIDE_SPEED = 2;
 
@@ -17,7 +16,7 @@ export function rearWheels(car: Car): [number, number][] {
   const forwardX = -Math.sin(car.heading);
   const forwardZ = -Math.cos(car.heading);
   return [-1, 1].map((side) => [
-    car.x - forwardX * REAR_AXLE + forwardZ * side * WHEEL_TRACK,
-    car.z - forwardZ * REAR_AXLE - forwardX * side * WHEEL_TRACK,
+    car.x - forwardX * AXLE + forwardZ * side * WHEEL_TRACK,
+    car.z - forwardZ * AXLE - forwardX * side * WHEEL_TRACK,
   ]);
 }

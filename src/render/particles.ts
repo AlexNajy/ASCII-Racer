@@ -1,5 +1,7 @@
 import { createRandom } from '../math/random.ts';
+import { CURB_HEIGHT } from '../game/city.ts';
 import type { Vec3 } from '../math/mat4.ts';
+import { FLAT_GROUND, type Ground } from './ground.ts';
 
 // Visual only: stepped with the frame time, not the simulation tick, so they don't need to be deterministic.
 export const MAX_PARTICLES = 2000;
@@ -60,7 +62,8 @@ export function burst(particles: Particles, kind: ParticleKind, position: Vec3, 
   }
 }
 
-export function updateParticles(particles: Particles, dt: number) {
+// Particles land on `ground`: the pavement's top over pavement, 0 over road. Only those under the pavement's height ask.
+export function updateParticles(particles: Particles, dt: number, ground: Ground = FLAT_GROUND) {
   const { list } = particles;
   for (let i = list.length - 1; i >= 0; i--) {
     const p = list[i];
@@ -77,8 +80,9 @@ export function updateParticles(particles: Particles, dt: number) {
       p.velocity[axis] *= keep;
       p.position[axis] += p.velocity[axis] * dt;
     }
-    if (p.position[1] < 0) {
-      p.position[1] = 0;
+    const floor = p.position[1] < CURB_HEIGHT ? ground.heightAt(p.position[0], p.position[2]) : 0;
+    if (p.position[1] < floor) {
+      p.position[1] = floor;
       p.velocity[1] *= -GROUND_BOUNCE;
       p.velocity[0] *= GROUND_FRICTION;
       p.velocity[2] *= GROUND_FRICTION;

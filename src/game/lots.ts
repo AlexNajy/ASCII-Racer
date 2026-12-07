@@ -1,6 +1,13 @@
 import { centreFacingSide, SETBACK, type Building, type Side } from './buildings.ts';
 import { Zone, type Block, type Rect } from './city.ts';
 
+export type LotZone = typeof Zone.Supermarket | typeof Zone.ParkingLot;
+
+// Blocks whose inside stays at road level, ringed by a sidewalk: a supermarket's and a parking lot's.
+export function isLotZone(zone: Zone): zone is LotZone {
+  return zone === Zone.Supermarket || zone === Zone.ParkingLot;
+}
+
 const ENTRANCE_WIDTH = 11; // m, the gap in the sidewalk where cars drive in
 
 function centre(rect: Rect): [number, number] {
