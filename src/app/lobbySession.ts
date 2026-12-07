@@ -152,6 +152,7 @@ export class LobbySession {
   private cancels = new Map<string, () => void>();
   private cached: LobbyView | null = null;
   private seatsBeaten: string | null = null; // the host's seats in its last beat
+  private seatsOwed = false; // a change of them found no token: beaten when one is back, even if it was undone since
   private seatTokens = SEATS_BURST;
   private seatsAt = -Infinity;
   private hostSeats: string[] | null = null; // a guest's: the seats in its host's latest beat
@@ -213,6 +214,7 @@ export class LobbySession {
     this.settings = settings;
     this.settingsText = serialiseLobbySettings(settings);
     if (this.tracked) this.trackSettings();
+    else if (this.tracking) this.settingsHeld = true; // tracked after the one on its way
     this.changed();
   }
 
@@ -334,7 +336,7 @@ export class LobbySession {
   // The channel failed or dropped: keep going and try again after a growing delay, with jitter.
   private lost(): void {
     this.drop();
-    for (const name of ['connect', 'beat', 'silent', 'probeReply', 'hostGone', 'more', 'settingsTrack']) this.cancel(name);
+    for (const name of ['connect', 'beat', 'seats', 'silent', 'probeReply', 'hostGone', 'more', 'settingsTrack']) this.cancel(name);
     this.settingsHeld = false; // the reconnect's track carries the newest settings
     if (this.role === 'host' && !this.opened && this.tries + 1 >= MAX_CONNECT_TRIES) return this.end('unavailable');
     if (this.status === 'open' || this.status === 'joined') this.set('reconnecting');
@@ -352,6 +354,7 @@ export class LobbySession {
     if (!channel) return;
     this.joined ??= Math.min(MAX_JOINED, Math.max(0, this.deps.now()));
     this.tracking = true;
+    const text = this.settingsText;
     const ok = await channel.track(this.presence()).catch(() => false);
     if (this.ended || this.channel !== channel) return;
     this.tracking = false;
@@ -363,6 +366,7 @@ export class LobbySession {
       this.opened = true;
       this.set('open');
       if (!this.pending('beat')) this.later('beat', HOST_BEAT_MS, () => void this.beat());
+      if (this.settingsHeld && text !== this.settingsText) this.trackSettings();
     } else this.guestPresence(); // its own presence may have come before the server's answer
     this.changed();
   }
@@ -420,19 +424,28 @@ export class LobbySession {
       return;
     }
     if (first) void this.track();
-    else if (this.tracked && this.channel && this.seats() !== this.seatsBeaten) {
-      // A changed list at once, from the presence handler (a hidden tab's timers run late); out of tokens, the next
-      // beat carries it. Its delivery is not the host's connection check, the regular beat is.
-      const now = this.deps.now();
-      this.seatTokens = Math.min(SEATS_BURST, this.seatTokens + Math.max(0, now - this.seatsAt) / SEATS_REFILL_MS);
-      this.seatsAt = now;
-      if (this.seatTokens < 1) return;
-      this.seatTokens--;
-      void this.channel.send(BEAT_EVENT, this.beatPayload()).catch(() => false);
+    else this.beatSeats();
+  }
+
+  // A changed list at once, from the presence handler (a hidden tab's timers run late); out of tokens, once the next
+  // token is back, with the list as it is then (a guest that left and came back meanwhile must hear it). Its delivery
+  // is not the host's connection check, the regular beat is.
+  private beatSeats(): void {
+    if (!this.tracked || !this.channel || (!this.seatsOwed && this.seats() === this.seatsBeaten)) return;
+    const now = this.deps.now();
+    this.seatTokens = Math.min(SEATS_BURST, this.seatTokens + Math.max(0, now - this.seatsAt) / SEATS_REFILL_MS);
+    this.seatsAt = now;
+    if (this.seatTokens < 1) {
+      this.seatsOwed = true;
+      if (!this.pending('seats')) this.later('seats', Math.ceil((1 - this.seatTokens) * SEATS_REFILL_MS), () => this.beatSeats());
+      return;
     }
+    this.seatTokens--;
+    void this.channel.send(BEAT_EVENT, this.beatPayload()).catch(() => false);
   }
 
   private beatPayload(): Record<string, unknown> {
+    this.seatsOwed = false;
     this.seatsBeaten = this.seats();
     return { peer: this.deps.self.peer, seats: this.seatsBeaten };
   }
