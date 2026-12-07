@@ -16,6 +16,7 @@ Moved out of `CLAUDE.md` on 2026-11-29, word for word. Where a note says "above"
   Two runs of `npm run shots` give byte-identical PNGs.
   `drive=1` makes the held tick's stepping hold full throttle instead of no input, so shots show the car at speed.
   `replay=1` replays every finished race headless at the finish and logs `replay: finish tick live N vs replay N` to the console (always on in dev builds).
+- `npm run check` also type-checks `scripts/*.ts` with `tsconfig.scripts.json` (Node types from `@types/node`, and the `DOM` lib because the browser scripts hand Playwright functions that run in the page; the `.mjs` scripts are not checked: `checkJs` on them gave about 380 lines of implicit `any`) and runs the Edge Functions' type check and unit tests (`docs/backend.md`). Node 22.18 or later (`.nvmrc` has 24).
 - `npm run shots` — builds, serves `dist/` and saves glyph mode pictures from fixed spots to `shots/` (git-ignored) with headless Chrome (Playwright, the installed Chrome).
   `npm run shots -- houses park` takes only those, `--seed N` another city.
   Not part of `check`.
