@@ -74,6 +74,7 @@ import {
   type DailyRecord,
 } from './app/dailyRecord.ts';
 import {
+  afterLobbyLeft,
   afterTick,
   dailyRacing,
   dailyResults,
@@ -646,7 +647,19 @@ function leaveLobby() {
   lobbySession?.leave();
   lobbySession = null;
 }
-window.addEventListener('pagehide', leaveLobby);
+// A page kept in the back/forward cache comes back with its lobby left as it went: never in a lobby without a session.
+let leftOnHide = false;
+window.addEventListener('pagehide', () => {
+  leftOnHide ||= lobbySession !== null;
+  leaveLobby();
+});
+window.addEventListener('pageshow', (event) => {
+  const left = leftOnHide;
+  leftOnHide = false;
+  if (!event.persisted || !left || dead) return;
+  const next = afterLobbyLeft(gameState);
+  if (next) changeState(next);
+});
 if (lobbyMeshDebug) {
   const debug = lobbyMeshDebug;
   Object.assign(window, {
@@ -694,15 +707,12 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) lobbyHardest = null;
 });
 stopGame = () => {
-  try {
-    audio.stop();
-  } catch {
-    // The lobby is left all the same.
-  }
-  try {
-    leaveLobby();
-  } catch {
-    // The page is dead either way.
+  for (const stop of [() => audio.stop(), stopLobbyNet, leaveLobby]) {
+    try {
+      stop();
+    } catch {
+      // The rest stop all the same.
+    }
   }
 };
 if (dead) stopGame();

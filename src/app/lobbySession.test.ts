@@ -59,6 +59,9 @@ class Clock implements Timer {
     this.time = end;
     await flush();
   }
+  get size() {
+    return this.timers.length;
+  }
 }
 
 const TRACK_TIMEOUT_MS = 10_000; // the library's push timeout
@@ -780,6 +783,42 @@ describe('lobby session', () => {
     });
   });
 
+  it("a change while the connect's or a reconnect's track is on its way is tracked after it, with the newest", async () => {
+    const server = new Server();
+    const clock = new Clock();
+    const tracked: unknown[] = [];
+    const open = server.open.bind(server);
+    server.open = (code, handlers) => {
+      const channel = open(code, handlers);
+      const track = channel.track.bind(channel);
+      channel.track = (presence) => {
+        tracked.push(presence.settings);
+        return new Promise((resolve) => clock.set(() => resolve(track(presence)), 500));
+      };
+      return channel;
+    };
+    const text = (seed: number) => serialiseLobbySettings({ ...SETTINGS, seed });
+    const host = await hostOn(server, clock);
+    expect(host.view().status).toBe('connecting');
+    host.setSettings({ ...SETTINGS, seed: 1 });
+    host.setSettings({ ...SETTINGS, seed: 2 });
+    await clock.advance(3 * SETTINGS_TRACK_GAP_MS);
+    expect(tracked).toEqual([serialiseLobbySettings(SETTINGS), text(2)]);
+    const live = () => server.live('ABCDEF').filter((c) => c.payload?.peer === host.view().self && !c.stalled).at(-1)!;
+    expect(live().payload?.settings).toBe(text(2));
+    server.drop(live());
+    await clock.advance(RETRY_DELAYS_MS[0] + 100);
+    expect(tracked).toHaveLength(3);
+    host.setSettings({ ...SETTINGS, seed: 3 });
+    await clock.advance(3 * SETTINGS_TRACK_GAP_MS);
+    expect(host.view().status).toBe('open');
+    expect(tracked).toEqual([serialiseLobbySettings(SETTINGS), text(2), text(2), text(3)]);
+    expect(live().payload?.settings).toBe(text(3));
+    const guest = await guestOn(server, clock);
+    await clock.advance(1_000);
+    expect(guest.view().settingsText).toBe(text(3));
+  });
+
   it("a host reconnects, then changes the settings: seated guests take them, once", async () => {
     const server = new Server();
     const clock = new Clock();
@@ -1027,6 +1066,46 @@ describe('lobby session', () => {
     expect(beats().at(-1)).toBe(guest.view().self);
     expect(tracks).toBe(0);
     expect(host.view().status).toBe('open');
+  });
+
+  it("a host out of seat tokens beats the list once the next token is back, and leaves no timer", async () => {
+    const server = new Server();
+    const clock = new Clock();
+    const host = await hostOn(server, clock);
+    const hostChannel = server.live('ABCDEF').find((c) => c.payload?.role === 'host')!;
+    const guest = await guestOn(server, clock);
+    const beats = () => hostChannel.sent.filter((s) => s.event === BEAT_EVENT).map((s) => (s.payload as { seats: string }).seats);
+    for (let i = 0; i < SEATS_BURST; i++) {
+      const churn = await server.raw();
+      await churn.track({ ...guestMeta(guest), peer: i.toString(16).padStart(16, 'c'), nickname: `churn${i}` });
+      churn.close();
+    }
+    expect(beats().length).toBe(SEATS_BURST);
+    expect(beats().at(-1)).not.toBe(guest.view().self);
+    const them = self();
+    const joiner = await guestOn(server, clock, 'ABCDEF', them);
+    expect(joiner.view().status).toBe('joining');
+    await clock.advance(SEATS_REFILL_MS);
+    expect(beats().length).toBe(SEATS_BURST + 1);
+    expect(beats().at(-1)).toBe(guest.view().self + joiner.view().self);
+    expect(joiner.view().status).toBe('joined');
+    // Out of tokens again, the same guest leaves and comes back: the list is as last beaten, but it has to hear it.
+    joiner.leave();
+    const back = await guestOn(server, clock, 'ABCDEF', them);
+    expect(back.view().status).toBe('joining');
+    await clock.advance(SEATS_REFILL_MS);
+    expect(beats().length).toBe(SEATS_BURST + 2);
+    expect(back.view().status).toBe('joined');
+    const late = await server.raw();
+    await late.track({ ...guestMeta(back), peer: 'd'.repeat(16), nickname: 'late' });
+    expect(clock.size).toBeGreaterThan(0);
+    host.leave();
+    guest.leave();
+    back.leave();
+    late.close();
+    expect(clock.size).toBe(0);
+    await clock.advance(HOST_BEAT_MS);
+    expect(beats().length).toBe(SEATS_BURST + 2);
   });
 
   it("a host whose presence is there but whose beats never arrive: a joiner ends not found, not full", async () => {

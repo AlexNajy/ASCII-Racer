@@ -120,6 +120,10 @@ export const RESYNC_MIN_GAP = TICKS_PER_SECOND / 4;
 export const RESYNC_LIMIT = 10;
 export const RESYNC_WINDOW = 60 * TICKS_PER_SECOND;
 export const STUCK_TICKS = 2 * TICKS_PER_SECOND; // packets arriving but no usable frame this long: resync
+// A guest sent another city's snapshot waits for the host's settings to rebuild on (its join is then asked on the same
+// link) or for a snapshot of its city (the host back on it joins it with one), asking only once per this many local
+// ticks meanwhile: at most 4 a window, so the host's RESYNC_LIMIT always has room for the join after the rebuild.
+export const OTHER_CITY_REQUEST_GAP = 15 * TICKS_PER_SECOND;
 // Hello: a guest says it is there as soon as its link to the host is open, again every HELLO_EVERY local ticks until
 // its first frame or snapshot, so a host whose timers are throttled (a hidden tab, alone) is woken by the message and
 // polls, schedules the join and sends the snapshot at once. The host acts on one per HELLO_MIN_GAP ticks of its clock.
@@ -1205,7 +1209,9 @@ export class LobbyGuest {
   private synced = false; // the world's state is the host's at some tick
   private everSynced = false;
   private wantSnapshot = true;
+  // Set by a snapshot of another city, cleared only by one of this city, which starts the guest afresh (`startAfresh`).
   private otherCity = false;
+  private otherCitySince = -1; // local tick
   private mismatch = false; // the host's last message was of another protocol version
   private received: Received[] = Array.from({ length: FRAME_BUFFER }, () => ({ tick: -1, frame: null }));
   private newestSeen = -1;
@@ -1426,11 +1432,8 @@ export class LobbyGuest {
     const decoded = decodeSnapshot(bytes);
     if (!decoded.ok) return this.refuse(decoded.fault);
     this.mismatch = false;
-    if (decoded.value.digest !== this.digest) {
-      this.otherCity = true;
-      return;
-    }
-    this.otherCity = false;
+    if (decoded.value.digest !== this.digest) return this.toOtherCity();
+    if (this.otherCity) this.startAfresh();
     this.takeSnapshot(decoded.value);
   }
 
@@ -1595,6 +1598,33 @@ export class LobbyGuest {
     if (!this.deps.transport.sendControl(this.deps.host, encodeHello())) return;
     this.lastHello = this.localTicks;
     this.stats.hellosSent++;
+  }
+
+  // The host runs another city: nothing here is its state any more.
+  private toOtherCity(): void {
+    if (!this.otherCity) this.otherCitySince = this.localTicks;
+    this.otherCity = true;
+    this.synced = false;
+    this.wantSnapshot = true;
+    this.heldSnapshot = null;
+    this.pending = null;
+    this.diverged = null;
+    this.filling = false;
+  }
+
+  // A snapshot of this city after another's is of a new simulation of the host's (its tick may be far below this
+  // state's): from here on the guest is what a new one would be, every field from a fresh instance but the counters,
+  // its route budget, its pace and when it last asked the host (kept on the fresh local clock, so a guest that waited
+  // on another city still asks no sooner than its gap allows). Its buffered frames go too: they are the other city's
+  // as well as the new simulation's, with no way to tell them apart.
+  private startAfresh(): void {
+    const fresh = new LobbyGuest(this.deps);
+    fresh.lastRequest = this.lastRequest - this.localTicks;
+    fresh.routeTokens = this.routeTokens;
+    fresh.routeTokensAt = this.routeTokensAt;
+    fresh.pace = this.pace;
+    this.stats.lead = START_LEAD;
+    Object.assign(this, fresh, { stats: this.stats });
   }
 
   // The state no longer matches the host's: held until a snapshot.
@@ -1762,6 +1792,10 @@ export class LobbyGuest {
 
   // When a snapshot is needed.
   private check(): void {
+    if (this.otherCity) {
+      if (this.localTicks - Math.max(this.lastRequest, this.otherCitySince) >= OTHER_CITY_REQUEST_GAP) this.request(this.everSynced ? 'gap' : 'join');
+      return;
+    }
     if (this.synced) {
       if (this.localTicks < this.rejoinUntil) return;
       const next = this.world.state.tick;

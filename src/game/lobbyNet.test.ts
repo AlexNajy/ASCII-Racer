@@ -180,6 +180,7 @@ interface Client {
   steppedTicks: Set<number>; // confirmed steps
   shownReports: ShownReport[];
   raceConfirmed: { restored: boolean; tick: number; race: LobbyRace | null }[]; // a linked guest's raceConfirmed calls
+  newSimulation: boolean; // its next snapshot is of a simulation the host started again: it may go back, once
 }
 interface ShownReport {
   tick: number; // of the shown step that reported it
@@ -302,6 +303,7 @@ class Sim {
       steppedTicks: new Set(),
       shownReports: [],
       raceConfirmed: [],
+      newSimulation: false,
     };
   }
 
@@ -354,6 +356,10 @@ class Sim {
 
   private record(client: Client, restored: boolean) {
     const { tick } = client.world.state;
+    if (restored && client.newSimulation) {
+      client.newSimulation = false;
+      this.forget(client);
+    }
     if (!restored) {
       client.steppedTicks.add(tick - 1);
       const report = describeReport(client.world);
@@ -407,6 +413,12 @@ class Sim {
     const client = this.client(0, rate);
     this.host = client;
     this.clients.set(client.peer, client);
+    this.hostNet(client);
+    this.loop(client);
+    return client;
+  }
+
+  private hostNet(client: Client) {
     client.net = new LobbyHost({
       world: client.world,
       self: client.peer,
@@ -420,8 +432,30 @@ class Sim {
     });
     client.last = client.world.state.tick;
     client.hashes.set(client.last, hashLobbyState(client.world.state));
-    this.loop(client);
-    return client;
+  }
+
+  // The host applies other settings: a new simulation on their city, its links and members kept.
+  rebuildHost(settings: LobbySettings) {
+    const client = this.host;
+    client.net.close();
+    client.world = lobbyWorld(settings);
+    client.hashes.clear();
+    this.hostNet(client);
+  }
+
+  // What a guest recorded was of a simulation the host no longer runs.
+  forget(client: Client) {
+    client.hashes.clear();
+    client.last = -1;
+  }
+
+  // A guest's settings arrive: a new simulation on their city, its link to the host kept.
+  rebuildGuest(client: Client, settings: LobbySettings) {
+    client.net.close();
+    client.world = lobbyWorld(settings);
+    this.forget(client);
+    client.carAt = null;
+    this.guestNet(client);
   }
 
   addGuest(index: number, link: LinkConfig = PERFECT, rate = 1, back: LinkConfig = link) {
@@ -430,6 +464,12 @@ class Sim {
     this.links.set(`${this.host.peer}>${client.peer}`, { config: link, up: true, lastControl: 0, darkFrom: 0, darkUntil: 0 });
     this.links.set(`${client.peer}>${this.host.peer}`, { config: back, up: true, lastControl: 0, darkFrom: 0, darkUntil: 0 });
     client.linkedAt = this.time;
+    this.guestNet(client);
+    this.loop(client);
+    return client;
+  }
+
+  private guestNet(client: Client) {
     client.net = new LobbyGuest({
       world: client.world,
       self: client.peer,
@@ -444,8 +484,6 @@ class Sim {
       corrected: () => client.watch && client.watch.corrections++,
       rosterChanged: () => client.watch && client.watch.rosterChanges++,
     });
-    this.loop(client);
-    return client;
   }
 
   leave(client: Client) {
@@ -1319,6 +1357,91 @@ describe('lobby net: a host and its guests', { timeout: 120_000 }, () => {
     sim.run(2_000);
     expect(guestNet(wrong).status()).toBe('otherCity');
     expect(guestNet(wrong).stats.framesApplied).toBe(0);
+  });
+
+  it("a guest left on the old city by the host's apply spends none of the snapshots its rebuild needs", () => {
+    const other = { ...SETTINGS, seed: 2 };
+    const sim = new Sim(8);
+    sim.addHost();
+    const guest = sim.addGuest(1, { ...PERFECT, delay: 20, jitter: 3 });
+    sim.run(3_000);
+    expect(guestNet(guest).ownSlot()).toBeGreaterThanOrEqual(0);
+    sim.host.net.close();
+    sim.run(1_000);
+    sim.rebuildHost(other);
+    // Its copy of the settings is late: it stays on the old city for 16 s, its link held.
+    sim.run(16_000);
+    expect(guestNet(guest).status()).toBe('otherCity');
+    expect(guestNet(guest).ownSlot()).toBe(-1);
+    expect(guestNet(guest).stats.resyncRequests).toBeLessThanOrEqual(2);
+    sim.run(1_000);
+    sim.rebuildGuest(guest, other);
+    const rebuilt = sim.time;
+    sim.run(5_000);
+    expect(guest.carAt).not.toBeNull();
+    expect(guest.carAt! - rebuilt).toBeLessThan(1_500);
+    expect(guestNet(guest).status()).toBe('running');
+    expect(hostStats(sim).resyncsRefused).toBe(0);
+    expect(sim.mismatches()).toEqual([]);
+  });
+
+  it('a guest that never left the city the host comes back to (A, B, A) drives as a guest new to it would', () => {
+    const other = { ...RACE_SETTINGS, seed: 4 };
+    const link = { ...PERFECT, delay: 20, jitter: 3 };
+    const sim = new Sim(9, RACE_SETTINGS);
+    sim.drive(sim.addHost());
+    const guest = sim.addGuest(1, link);
+    sim.drive(guest);
+    // A minute on A with a race, so its counters and its last race are far past where the new A starts.
+    sim.run(50_000);
+    expect(hostOf(sim).startRace()).toBe(true);
+    expect(runUntil(sim, () => raceOf(sim.host)?.phase === 'ended', 300_000)).toBe(true);
+    sim.run(Math.max(0, 60_000 - sim.time));
+    const oldTick = guest.world.state.tick;
+    expect(shownReports(guest, raceOf(sim.host)!.startTick).countdown).toEqual([3, 2, 1, 0]);
+    sim.rebuildHost(other);
+    sim.run(3_000);
+    expect(guestNet(guest).status()).toBe('otherCity');
+    guest.newSimulation = true;
+    sim.rebuildHost(RACE_SETTINGS);
+    // A guest new to the lobby, joined at the same moment, on the same kind of link.
+    const fresh = sim.addGuest(2, link);
+    sim.drive(fresh);
+    const pair = [guest, fresh];
+    for (const client of pair) {
+      client.carAt = null;
+      sim.watch(client);
+    }
+    const back = sim.time;
+    sim.run(1_000);
+    for (const client of pair) {
+      expect(client.carAt).not.toBeNull();
+      expect(client.carAt! - back).toBeLessThan(1_000);
+    }
+    expect(guest.world.state.tick).toBeLessThan(oldTick / 10);
+    const before = pair.map((client) => ({ ...guestNet(client).stats }));
+    const fresh0 = pair.map((client) => client.watch!.lastFresh);
+    expect(hostOf(sim).startRace()).toBe(true);
+    expect(runUntil(sim, () => raceOf(sim.host)?.phase === 'ended', 300_000)).toBe(true);
+    const race = raceOf(sim.host)!.startTick;
+    const reports = pair.map((client) => {
+      const net = guestNet(client);
+      const shown = shownReports(client, race);
+      const slot = net.ownSlot();
+      return { countdown: shown.countdown, gates: shown.gates(slot).length, finished: shown.finished(slot).length, own: net.stats.ownInputs - before[pair.indexOf(client)]!.ownInputs, substituted: net.stats.ownSubstituted - before[pair.indexOf(client)]!.ownSubstituted, lead: net.stats.lead, fresh: client.watch!.lastFresh - fresh0[pair.indexOf(client)]! };
+    });
+    expect(reports[0]!.countdown).toEqual([3, 2, 1, 0]);
+    expect(reports[0]!.gates).toBeGreaterThan(0);
+    expect(reports[0]!.finished).toBe(1);
+    expect(reports[0]!.own).toBeGreaterThan(300);
+    expect(reports[0]!.substituted).toBe(0);
+    expect(reports[0]!.fresh).toBeGreaterThan(300);
+    // The same as the new guest from there on (their clocks are a tick apart at most).
+    expect({ ...reports[0], own: 0 }).toEqual({ ...reports[1], own: 0 });
+    expect(Math.abs(reports[0]!.own - reports[1]!.own)).toBeLessThanOrEqual(1);
+    expect(hostStats(sim).resyncsRefused).toBe(0);
+    expect(sim.mismatches()).toEqual([]);
+    expect(guest.hashes.size).toBeGreaterThan(300);
   });
 
   it('a guest that keeps asking gets at most RESYNC_LIMIT snapshots a minute', () => {

@@ -4,6 +4,7 @@ import { createRace, goTick } from '../game/race.ts';
 import { roadGraph } from '../game/roadGraph.ts';
 import { generateRoute } from '../game/route.ts';
 import {
+  afterLobbyLeft,
   afterTick,
   dailyRacing,
   dailyEntryCount,
@@ -30,6 +31,7 @@ import {
   hostLobby,
   guestLobby,
   joinLobbyAt,
+  loadingChangedLobby,
   loadingJoinedLobby,
   loadingLobby,
   RESULTS_OPTIONS,
@@ -374,6 +376,18 @@ describe('lobby states', () => {
     const settings = defaultLobbySettings(5);
     expect(pressEscape(guestLobby('ABC234', settings))).toEqual({ kind: 'menu', selected: join });
     expect(pressEscape(hostLobby('ABC234', settings))).toEqual({ kind: 'menu', selected: MENU_ENTRIES.findIndex((e) => e.label === 'create lobby') });
+  });
+
+  it('a page restored after its lobby was left: the host on the menu, a guest on the join screen saying it closed', () => {
+    const settings = defaultLobbySettings(5);
+    const create = { kind: 'menu', selected: MENU_ENTRIES.findIndex((e) => e.label === 'create lobby') };
+    expect(afterLobbyLeft(hostLobby('ABC234', settings))).toEqual(create);
+    expect(afterLobbyLeft({ ...hostLobby('ABC234', settings), asking: true } as GameState)).toEqual(create);
+    expect(afterLobbyLeft(loadingChangedLobby('ABC234', settings))).toEqual(create);
+    expect(afterLobbyLeft(guestLobby('ABC234', settings))).toEqual(joinLobbyAt('ABC234', 'closed'));
+    expect(afterLobbyLeft(loadingJoinedLobby('ABC234', settings))).toEqual(joinLobbyAt('ABC234', 'closed'));
+    expect(afterLobbyLeft(joinLobbyAt('ABC234', 'joining'))).toEqual({ kind: 'menu', selected: MENU_ENTRIES.findIndex((e) => e.label === 'join lobby') });
+    for (const state of [joinLobbyAt('ABC234', 'closed'), joinLobbyAt('', null), menuAt('unlimited'), loadingLobby(createLobbyScreen().draft)]) expect(afterLobbyLeft(state)).toBeNull();
   });
 
   it("a joined lobby's loading builds from the host's settings and drives with the fixed car", () => {
