@@ -272,4 +272,62 @@ describe('deploy-backend', () => {
     const config = readFileSync('supabase/config.jsonc', 'utf8');
     for (const name of FUNCTIONS) expect(config).toContain(`"${name}": { "verify_jwt": false }`);
   });
+
+  // No YAML parser is installed, so this reads the file as written: LF lines, jobs at two spaces, keys at four,
+  // steps at six with `- `, `needs:` on one line (a name or a [list]), `if:` and `timeout-minutes:` plain.
+  describe('deploy.yml', () => {
+    const text = readFileSync(process.env.DEPLOY_YML ?? '.github/workflows/deploy.yml', 'utf8');
+    const jobsAt = text.indexOf('\njobs:\n');
+    const jobs = {};
+    let current = null;
+    for (const line of text.slice(jobsAt + 1).split('\n').slice(1)) {
+      const header = /^  ([a-z-]+):\s*$/.exec(line);
+      if (header) current = jobs[header[1]] = [];
+      else if (current) current.push(line);
+    }
+    const needs = (name) => {
+      const match = /^    needs: (\[([^\]]*)\]|\S+)\s*$/m.exec(jobs[name].join('\n'));
+      return match ? (match[2] ?? match[1]).split(',').map((item) => item.trim()).sort() : [];
+    };
+    const steps = (name) => {
+      const out = [];
+      for (const line of jobs[name]) {
+        if (/^      - /.test(line)) out.push(line);
+        else if (/^        /.test(line) && out.length > 0) out[out.length - 1] += `\n${line}`;
+      }
+      return out;
+    };
+    const runs = (name, command) => steps(name).filter((step) => step.includes(`run: ${command}`));
+
+    it('has exactly the jobs build, backend and deploy', () => {
+      expect(Object.keys(jobs).sort()).toEqual(['backend', 'build', 'deploy']);
+    });
+
+    it('checks and uploads the site first, then the backend, then publishes only after both', () => {
+      expect(needs('build')).toEqual([]);
+      expect(needs('backend')).toEqual(['build']);
+      expect(needs('deploy')).toEqual(['backend', 'build']);
+    });
+
+    it('runs the check in build before the artifact upload, and deploys the backend in backend', () => {
+      const build = steps('build').join('\n');
+      expect(build.indexOf('npm run check')).toBeGreaterThan(-1);
+      expect(build.indexOf('npm run check')).toBeLessThan(build.indexOf('upload-pages-artifact'));
+      expect(build.indexOf('deploy-backend.mjs env')).toBeLessThan(build.indexOf('npm run check'));
+      expect(runs('backend', 'node scripts/deploy-backend.mjs deploy')).toHaveLength(1);
+      expect(runs('build', 'node scripts/deploy-backend.mjs env')).toHaveLength(1);
+      for (const name of ['build', 'deploy']) expect(jobs[name].join('\n'), name).not.toMatch(/deploy-backend\.mjs (deploy|check)/);
+      expect(jobs.backend.join('\n')).not.toMatch(/deploy-backend\.mjs (env|check)/);
+      expect(steps('backend').join('\n')).not.toContain('upload-pages-artifact');
+      expect(jobs.deploy.join('\n')).toContain('uses: actions/deploy-pages');
+    });
+
+    it('limits every job to main and gives it a time limit', () => {
+      for (const name of Object.keys(jobs)) {
+        const body = jobs[name].join('\n');
+        expect(body, name).toMatch(/^    if: github\.ref == 'refs\/heads\/main'\s*$/m);
+        expect(body, name).toMatch(/^    timeout-minutes: \d+\s*$/m);
+      }
+    });
+  });
 });
