@@ -184,7 +184,7 @@ function settings(overrides: Partial<CitySettings>): CitySettings {
   return { ...DEFAULT_CITY_SETTINGS, ...overrides };
 }
 
-describe('routes over 1000 seeds', { timeout: 30000 }, () => {
+describe('routes over 1000 seeds', () => {
   const routes: { seed: number; route: Route }[] = [];
   const failures: string[] = [];
   beforeAll(() => {
@@ -197,7 +197,7 @@ describe('routes over 1000 seeds', { timeout: 30000 }, () => {
         for (const problem of problems(city, route)) failures.push(`city ${seed} route ${routeSeed}: ${problem}`);
       }
     }
-  }, 30000);
+  });
 
   it('makes every route valid: connected, no segment twice, no U-turn, in length, gates and start in place, nothing in the way', () => {
     expect(routes).toHaveLength(CITY_COUNT * ROUTES_PER_CITY);
@@ -262,14 +262,14 @@ describe('route determinism', () => {
   });
 });
 
-describe('routes in other city sizes and lengths', { timeout: 30000 }, () => {
+describe('routes in other city sizes and lengths', () => {
   const SIZE_SEEDS = 20;
   const ROUTES_PER_SIZE_CITY = 2;
   for (const blocksPerSide of [6, 10]) {
     let cities: { seed: number; city: Case }[] = [];
     beforeAll(() => {
       cities = Array.from({ length: SIZE_SEEDS }, (_, i) => ({ seed: i + 1, city: cityCase(settings({ seed: i + 1, blocksPerSide })) }));
-    }, 30000);
+    });
     for (const [name, length] of Object.entries(ROUTE_LENGTHS)) {
       it(`makes valid ${name} routes in ${blocksPerSide}×${blocksPerSide} cities`, () => {
         const failed: string[] = [];

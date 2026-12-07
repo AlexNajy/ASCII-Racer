@@ -44,7 +44,7 @@ function expectGatesInOrder(result: DrivenRace, gates: number): void {
   expect(passed).toEqual(Array.from({ length: gates }, (_, i) => [i === gates - 1 ? 'finish' : 'gate', i]));
 }
 
-describe('test driver', { timeout: 30000 }, () => {
+describe('test driver', () => {
   it.each(CASES)('finishes the route in $name at a good pace, every gate in order, without getting stuck', ({ seed, length, blocksPerSide }) => {
     const world = raceWorld(seed, length, blocksPerSide);
     const route = world.race!.route;

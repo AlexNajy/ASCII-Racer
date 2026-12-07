@@ -238,7 +238,7 @@ const escapes = (data: CityData) => {
 };
 const startRule = (data: CityData) => startProblems(data).map((p) => `start ${p}`);
 
-describe('city rules over 200 seeds', { timeout: 30000 }, () => {
+describe('city rules over 200 seeds', () => {
   it('builds the same colliders without vertices', () => {
     for (const seed of [1, 2]) {
       const full = createWorld({ ...DEFAULT_CITY_SETTINGS, seed }, { ...DEFAULT_CAR_SETTINGS });
@@ -279,7 +279,7 @@ const LOBBY_CASES: { size: LobbySize; downtown: LobbyDowntown; avenues: LobbyAve
   { size: 'medium', downtown: 'large', avenues: 'many' },
 ];
 
-describe.each(LOBBY_CASES)('city rules on lobby cities: $size, downtown $downtown, avenues $avenues', { timeout: 30000 }, (choices) => {
+describe.each(LOBBY_CASES)('city rules on lobby cities: $size, downtown $downtown, avenues $avenues', (choices) => {
   const key = `${choices.size}/${choices.downtown}/${choices.avenues}`;
   const settingsFor: SettingsFor = (seed) => lobbyCitySettings({ seed, ...choices, routeLength: 'medium' });
   const check = (rule: (data: CityData) => string[]) => failures(rule, LOBBY_SEEDS, settingsFor, key);

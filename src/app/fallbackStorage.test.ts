@@ -54,6 +54,27 @@ describe('fallback storage', () => {
     expect(kept.getItem('other')).toBeNull();
   });
 
+  it('reads the value just set, not an older one the storage still holds when it refuses the write and the removal', () => {
+    const values = new Map<string, string>([['session', 'old']]);
+    const stubborn: KeyValueStorage = {
+      getItem: (key) => values.get(key) ?? null,
+      setItem: () => {
+        throw new DOMException('quota', 'QuotaExceededError');
+      },
+      removeItem: () => {
+        throw new DOMException('denied', 'SecurityError');
+      },
+    };
+    const kept = fallbackStorage(() => stubborn);
+    expect(kept.getItem('session')).toBe('old');
+    kept.setItem('session', 'new');
+    expect(kept.getItem('session')).toBe('new');
+    const ignoring: KeyValueStorage = { ...stubborn, removeItem: () => undefined };
+    const other = fallbackStorage(() => ignoring);
+    other.setItem('session', 'newer');
+    expect(other.getItem('session')).toBe('newer');
+  });
+
   it('takes a session too large for what is left of the storage', () => {
     const { storage, values } = fakeStorage(200);
     const kept = fallbackStorage(() => storage);

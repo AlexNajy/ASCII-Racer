@@ -155,15 +155,15 @@ export function stepCar(car: Car, input: CarInput, settings: CarSettings): void 
 export const COLLISION_RADIUS = CAR_WIDTH / 2;
 export const COLLISION_REACH = (CAR_LENGTH - CAR_WIDTH) / 2; // from the centre to the end circles' centres
 // The tick's move is resolved in steps no longer than this, so nothing thin is skipped past or squeezed through.
-const MAX_COLLISION_STEP = 0.1; // m
+export const MAX_COLLISION_STEP = 0.1; // m
 // Pushing out of one collider can push into another; each step repeats until clear or this many passes.
-const COLLISION_PASSES = 4;
+export const COLLISION_PASSES = 4;
 // A step that leaves the car deeper than this inside a collider doesn't fit, so the car doesn't make it.
 export const FIT_TOLERANCE = 1e-3; // m
 // Colliders further than this from the tick's move can't be reached by the car.
 export const NEARBY_MARGIN = CAR_LENGTH; // m
 // Colliders this close are taken to touch, so a wall cut into pieces has no corners at its seams.
-const SEAM_GAP = 1e-3; // m
+export const SEAM_GAP = 1e-3; // m
 
 // How hard the car hit something this tick: the speed it had into the wall, and the wall's outward direction.
 export interface Impact {

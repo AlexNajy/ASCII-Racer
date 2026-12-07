@@ -610,9 +610,13 @@ describe('lobby session', () => {
     }
     expect(guest.view().status).toBe('joined');
     expect(late.view().status).toBe('full');
-    const started = performance.now();
-    for (let i = 0; i < 1_000; i++) guest.view();
-    expect(performance.now() - started).toBeLessThan(50);
+    let best = Infinity; // the best of three: a view that read the roster's strings again would cost far more
+    for (let sample = 0; sample < 3; sample++) {
+      const started = performance.now();
+      for (let i = 0; i < 1_000; i++) guest.view();
+      best = Math.min(best, performance.now() - started);
+    }
+    expect(best).toBeLessThan(50);
   });
 
   it('at most MAX_NEW_METAS are parsed per sync, the rest shortly after', async () => {

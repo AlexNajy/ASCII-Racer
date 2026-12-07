@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_CAR_SETTINGS } from './car.ts';
 import { DEFAULT_CITY_SETTINGS, type CitySettings } from './city.ts';
-import { colliderGrid, collidersIn, GRID_CELL, segmentHit, type Collider } from './collision.ts';
+import { colliderGrid, collidersIn, GRID_CELL, GRID_MAX_CELLS, segmentHit, type Collider } from './collision.ts';
 import { inputCode } from './inputLog.ts';
 import { addCar, createLobbyWorld, hashLobbyState, lobbyInputs, stepLobbyWorld } from './lobbyWorld.ts';
 import { defaultLobbySettings, lobbyCitySettings, MAX_PLAYERS } from './lobbySettings.ts';
@@ -200,5 +200,115 @@ describe('the collider grid in a world', () => {
   it('reads no clock and nothing of the environment', () => {
     expect(collisionSource).toContain('export function segmentHit');
     expect(collisionSource).not.toMatch(/\b(process|performance|Date|globalThis|window|Math\.random)\b/);
+  });
+});
+
+// What a query looks at, counted instead of timed: a frozen list behind a proxy that counts the reads of its entries.
+// A scan of the whole list reads every one; a query through the grid reads the few in the cells it touches.
+function counted(list: readonly Collider[]): { colliders: Collider[]; reads: () => number; reset: () => void } {
+  let reads = 0;
+  const colliders = new Proxy(list, {
+    get(target, key, receiver) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+      return Reflect.get(target, key, receiver);
+    },
+  }) as Collider[];
+  return { colliders, reads: () => reads, reset: () => (reads = 0) };
+}
+
+const CAR_SIZED = 12; // m, a query box a car's move covers
+const NEAR_LOOKS_MAX = 60; // colliders a car-sized query may look at; measured 21 of the 1 463 on this seed
+const TICK_LOOKS_MAX = 100; // colliders a tick of the car may look at in all; measured 13
+
+describe('what a query looks at', () => {
+  const settings = { ...DEFAULT_CITY_SETTINGS, seed: 1 };
+
+  it('is a few dozen colliders for a car-sized box and a short segment, never the whole list', () => {
+    const { colliders } = city('default 1', settings);
+    expect(colliders.length).toBeGreaterThan(1000);
+    const grid = colliderGrid(colliders)!;
+    const counter = counted(colliders);
+    expect(colliderGrid(counter.colliders)).not.toBeNull();
+    const random = createRandom(21);
+    const width = grid.columns * GRID_CELL;
+    const depth = grid.rows * GRID_CELL;
+    const found: Collider[] = [];
+    let most = 0;
+    let mostSegment = 0;
+    for (let i = 0; i < 400; i++) {
+      const x = grid.originX + random() * width;
+      const z = grid.originZ + random() * depth;
+      counter.reset();
+      collidersIn(counter.colliders, x, x + CAR_SIZED, z, z + CAR_SIZED, found);
+      most = Math.max(most, counter.reads());
+      counter.reset();
+      segmentHit([x, 1, z], [x + CAR_SIZED, 1, z + CAR_SIZED], counter.colliders);
+      mostSegment = Math.max(mostSegment, counter.reads());
+    }
+    expect(most).toBeLessThan(NEAR_LOOKS_MAX);
+    expect(mostSegment).toBeLessThan(NEAR_LOOKS_MAX);
+  });
+
+  it("is the same for the car's own collision: a tick of a driving car looks at a few dozen, not the list", () => {
+    const world = createWorld(settings, { ...DEFAULT_CAR_SETTINGS }, false);
+    const counter = counted(world.colliders);
+    world.colliders = counter.colliders;
+    expect(colliderGrid(counter.colliders)).not.toBeNull();
+    const random = createRandom(22);
+    let most = 0;
+    for (let tick = 0; tick < 600; tick++) {
+      counter.reset();
+      stepWorld(world, { throttle: 1, brake: 0, steer: Math.floor(random() * 3) - 1, drift: 0 });
+      most = Math.max(most, counter.reads());
+    }
+    expect(most).toBeLessThan(TICK_LOOKS_MAX);
+  });
+
+  it('is the whole list when the grid is not used, so the counter can tell the two apart', () => {
+    const { colliders } = city('default 1', settings);
+    const counter = counted([...colliders]);
+    collidersIn(counter.colliders, 0, CAR_SIZED, 0, CAR_SIZED, []);
+    expect(counter.reads()).toBe(colliders.length);
+  });
+});
+
+describe('a list spread over too many cells', () => {
+  const rect = (minX: number, minZ: number, size: number): Collider => ({ rect: { minX, minZ, maxX: minX + size, maxZ: minZ + size }, top: 3 });
+  const list = (farAway: number): Collider[] => {
+    const colliders: Collider[] = [];
+    for (let i = 0; i < 100; i++) colliders.push(rect(i * 10, i * 7, 4));
+    colliders.push(rect(farAway, farAway, 4));
+    return Object.freeze(colliders) as Collider[];
+  };
+
+  it('has no grid when it would pass the cap, and is scanned whole with the same answers', () => {
+    const reach = Math.sqrt(GRID_MAX_CELLS) * GRID_CELL;
+    expect(colliderGrid(list(reach * 0.9))).not.toBeNull();
+    for (const farAway of [reach * 1.1, 1e6, 1e9, 1e300]) {
+      const colliders = list(farAway);
+      expect(colliderGrid(colliders)).toBeNull();
+      const found: Collider[] = [];
+      for (const [lowX, highX, lowZ, highZ] of [[0, 50, 0, 50], [farAway - 5, farAway + 5, farAway - 5, farAway + 5], [-1e12, 1e12, -1e12, 1e12]] as const) {
+        collidersIn(colliders, lowX, highX, lowZ, highZ, found);
+        const expected = scan(colliders, lowX, highX, lowZ, highZ);
+        expect(found.length).toBe(expected.length);
+        expect(found.every((collider, k) => collider === expected[k])).toBe(true);
+      }
+      expect(segmentHit([0, 1, 0], [100, 1, 100], colliders)).toBe(segmentHit([0, 1, 0], [100, 1, 100], [...colliders]));
+    }
+  });
+
+  it('allocates no grid at 1e9 m', () => {
+    const colliders = list(1e9);
+    expect(() => colliderGrid(colliders)).not.toThrow(); // a grid of that many cells is a typed array too long to exist
+    expect(colliderGrid(colliders)).toBeNull();
+    expect(() => collidersIn(colliders, 0, 50, 0, 50, [])).not.toThrow();
+  });
+
+  it('is far above the grid of every real city', () => {
+    for (const [name, settings] of CITIES) {
+      const grid = colliderGrid(city(name, settings).colliders)!;
+      expect(grid.columns * grid.rows).toBeLessThan(GRID_MAX_CELLS / 10);
+    }
   });
 });

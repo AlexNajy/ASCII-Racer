@@ -64,11 +64,14 @@ describe('presence frames', () => {
   it('a 50 000-key meta is dropped without copying it', () => {
     const huge = { ...Object.fromEntries(Array.from({ length: 50_000 }, (_, i) => [`k${i}`, i])), phx_ref: 'x' };
     const text = JSON.stringify([null, null, TOPIC, 'presence_diff', { joins: { k: { metas: [huge, good('1')] } }, leaves: {} }]);
-    const started = performance.now();
-    const [join_ref, ref, topic, event, payload] = JSON.parse(text) as unknown[];
-    const kept = withoutOversizedMetas({ join_ref, ref, topic, event, payload });
-    const ms = performance.now() - started;
-    expect(metasOf(kept, 'joins')).toEqual({ k: [good('1')] });
-    expect(ms).toBeLessThan(200); // the parse the library does anyway and one look at the meta: about 10 ms here
+    let best = Infinity; // the best of three, so one slow sample of a busy machine doesn't decide
+    for (let sample = 0; sample < 3; sample++) {
+      const started = performance.now();
+      const [join_ref, ref, topic, event, payload] = JSON.parse(text) as unknown[];
+      const kept = withoutOversizedMetas({ join_ref, ref, topic, event, payload });
+      best = Math.min(best, performance.now() - started);
+      expect(metasOf(kept, 'joins')).toEqual({ k: [good('1')] });
+    }
+    expect(best).toBeLessThan(200); // the parse the library does anyway and one look at the meta: about 10 ms here
   });
 });

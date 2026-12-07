@@ -10,24 +10,24 @@ export const ROUTE_LENGTH = ROUTE_LENGTHS.medium;
 export const ROUTE_LENGTH_TOLERANCE = 100; // m either way
 
 export const START_GRID_LENGTH = 30; // m of straight road behind the start line, clear of the junction: 2 × 4 cars
-const START_LINE_MARGIN = 20; // m from the start line to the junction square ahead
-const FINISH_MARGIN = 20; // m from the finish line to either junction square, so it isn't crossed still cornering
+export const START_LINE_MARGIN = 20; // m from the start line to the junction square ahead
+export const FINISH_MARGIN = 20; // m from the finish line to either junction square, so it isn't crossed still cornering
 export const START_POSE_BEHIND = CAR_LENGTH; // m from the start line back to the car's centre
 
 export const GATE_SPACING = 300; // m, the most route between two gates (start line included) along straights
-const GATE_CLEAR_FRACTION = 0.5; // where on a segment's clear stretch its gate stands
+export const GATE_CLEAR_FRACTION = 0.5; // where on a segment's clear stretch its gate stands
 
 // Weights for the way out of a junction. Left and right share one, so they balance.
-const STRAIGHT_WEIGHT = 8;
-const TURN_WEIGHT = 1;
-const RING_WEIGHT = 0.3; // times the above for a segment of the ring road
+export const STRAIGHT_WEIGHT = 8;
+export const TURN_WEIGHT = 1;
+export const RING_WEIGHT = 0.3; // times the above for a segment of the ring road
 // Times the above for turning the same way as at the junction before, so loops round a single block are occasional.
-const REPEAT_TURN_WEIGHT = 0.02;
-const FORCED_DEPTH = 4; // junctions looked ahead for a repeat that every way on runs into
+export const REPEAT_TURN_WEIGHT = 0.02;
+export const FORCED_DEPTH = 4; // junctions looked ahead for a repeat that every way on runs into
 export const MAX_RING_RUN = 3; // ring segments in a row
 
-const SEARCH_STEPS = 20000; // candidates tried per attempt before giving up on it
-const MAX_ATTEMPTS = 8;
+export const SEARCH_STEPS = 20000; // candidates tried per attempt before giving up on it
+export const MAX_ATTEMPTS = 8;
 export const ROUTE_SEED_INDEX = 1 << 25; // above every city generator's index; attempts add 0, 1, 2...
 
 const HALF_PI = Math.PI / 2;

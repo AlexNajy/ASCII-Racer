@@ -4,7 +4,7 @@ import { defaultLobbySettings } from '../game/lobbySettings.ts';
 import { applyLobbyScreen, createLobbyKey, createLobbyScreen, lobbySettingsOf, LOBBY_ROWS } from './createLobbyMenu.ts';
 import { dailyEntry, startDaily } from './dailyFlow.ts';
 import { CREATE_LOBBY, dailyRacing, selectEntry, dailyResults, hostLobby, loaded, loading, loadingChangedLobby, loadingLobby, MENU, pressEnter, pressEscape, race, type GameState, type LobbyState } from './gameState.ts';
-import { lobbyKey } from './lobbyMenu.ts';
+import { lobbyKey, lobbySettingsChange } from './lobbyMenu.ts';
 import { screenEntry } from './mainMenu.ts';
 import { DEFAULT_PLAYER_SETTINGS } from './settings.ts';
 import { GLYPH_SIZE_MORE, settingsClick, settingsKeyFromEvent, SETTINGS_ROWS } from './settingsMenu.ts';
@@ -139,6 +139,55 @@ describe('Enter on a screen no frame has drawn', () => {
     p.frame();
     p.enter((state) => pressEnter(state));
     expect(p.state).toEqual(race('unlimited', today.route));
+  });
+});
+
+describe("the host's settings screen and the lobby panel", () => {
+  const panel = hostLobby('ABCDEF', settings) as LobbyState;
+  const onSettings: LobbyState = { ...panel, settingsScreen: applyLobbyScreen(settings) };
+  const closeWithSameSettings = (state: LobbyState) => lobbySettingsChange(state, { screen: state.settingsScreen!, leave: false, create: true }, () => 1).state;
+  const hostEnter = (started: { count: number }) => (state: GameState, onScreen: boolean) => {
+    if (state.kind !== 'lobby') return state;
+    const change = lobbyKey(state, 'enter', { racing: false, canAsk: true, onScreen, now: 0 });
+    if (change.start) started.count++;
+    return change.state;
+  };
+
+  it('are two screens', () => {
+    expect(screenOf(onSettings)).not.toBe(screenOf(panel));
+    expect(screenOf({ ...panel, asking: true })).not.toBe(screenOf(panel));
+  });
+
+  it('drop an Enter queued on the panel after applying unchanged settings, until a frame drew the panel', () => {
+    const p = page(onSettings);
+    p.frame();
+    expect(p.onScreen()).toBe(true);
+    p.set(closeWithSameSettings(onSettings));
+    expect(p.state).toMatchObject({ kind: 'lobby', settingsScreen: null });
+    expect(p.onScreen()).toBe(false);
+    const started = { count: 0 };
+    p.enter(hostEnter(started));
+    expect(started.count).toBe(0);
+    p.frame();
+    p.enter(hostEnter(started));
+    expect(started.count).toBe(1);
+  });
+
+  it('drop an Enter queued on the settings screen just opened from the panel', () => {
+    const p = page(panel);
+    p.frame();
+    p.set(onSettings);
+    expect(p.onScreen()).toBe(false);
+    p.frame();
+    expect(p.onScreen()).toBe(true);
+  });
+
+  it('ask no question on the settings screen, so its frame draws without one', () => {
+    const asked = { ...onSettings, asking: true };
+    expect(asksQuestion(asked)).toBe(false);
+    expect(drawnScreen(asked, false)).toBe(screenOf(asked));
+    expect(asksQuestion({ ...panel, asking: true })).toBe(true);
+    expect(drawnScreen({ ...panel, asking: true }, false)).toBeNull();
   });
 });
 

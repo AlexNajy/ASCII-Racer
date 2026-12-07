@@ -9,7 +9,7 @@ export const DAILY_EPOCH = 1767225600000; // ms, 2026-01-01T00:00:00Z
 export const MS_PER_DAY = 86_400_000;
 export const DAILY_SEEDS = 1_000_000; // city seeds are 1 to this, as unlimited's
 export const DAILY_ATTEMPTS = 20; // candidate seeds tried per day before giving up
-const DAILY_SALT = 0x6461696c; // keeps the daily's seeds apart from other uses of blockSeed
+export const DAILY_SALT = 0x6461696c; // keeps the daily's seeds apart from other uses of blockSeed
 
 // Whole days since the epoch; days before it are negative (-1 is the day before).
 export function dayNumber(utcMilliseconds: number): number {
