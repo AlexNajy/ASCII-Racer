@@ -8,6 +8,7 @@ import {
   replayDaily,
   SIMULATION_VERSION,
 } from './dailyLog.ts';
+import { REFUSED_REPLAYS_MAX } from '../_shared/handlers.ts';
 import { parseDailyResults, RESULT_BUCKETS, TOP_ROWS } from '../../../src/app/dailyResults.ts';
 
 // The functions over HTTP on the local stack (npm run backend:test sets the environment): real sign-ins, real logs,
@@ -92,6 +93,17 @@ async function dailyResults(runDay: number, headers: Record<string, string>): Pr
   return { status: response.status, json: await response.json() };
 }
 
+async function serviceRpc(name: string, args: Record<string, unknown>): Promise<unknown> {
+  const response = await fetch(`${API}/rest/v1/rpc/${name}`, {
+    method: 'POST',
+    headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(args),
+  });
+  const text = await response.text();
+  assertEquals(response.status, 200, text);
+  return JSON.parse(text);
+}
+
 async function serviceInsert(table: string, rows: Record<string, unknown>[]): Promise<void> {
   const response = await fetch(`${API}/rest/v1/${table}`, {
     method: 'POST',
@@ -158,6 +170,7 @@ Deno.test('daily functions end to end', async (t) => {
   const f = await signUp();
   const g = await signUp();
   const h = await signUp(); // sends a run naming a in its body
+  const i = await signUp(); // sends runs that don't finish until refused
 
   await t.step('no identity: refused with 401 and nothing stored', async () => {
     const [, payload] = a.token.split('.');
@@ -343,6 +356,28 @@ Deno.test('daily functions end to end', async (t) => {
     assertEquals([submitted.status, submitted.json], [200, { status: 'stored', ticks: driven.ticks }]);
     assertEquals((await serviceRows('attempts', g.id)).length, 1);
     assertEquals((await serviceRows('runs', g.id)).length, 1);
+  });
+
+  await t.step('replays that do not finish: counted, then refused before replaying', async () => {
+    const short = encodeLogText(driven.log.slice(0, 100));
+    for (let n = 1; n <= REFUSED_REPLAYS_MAX; n++) {
+      const { status, json } = await call('submit-run', run(short), as(i));
+      assertEquals([status, json], [422, { error: 'logEnded' }], `send ${n}`);
+    }
+    const { status, json } = await call('submit-run', run(short), as(i));
+    assertEquals([status, json], [429, { error: 'tooManyRefusals' }]);
+    const stopped = await call('submit-run', run(driven.text), as(i));
+    assertEquals([stopped.status, stopped.json], [429, { error: 'tooManyRefusals' }], 'a log that would finish is not replayed');
+    assertEquals(await serviceRows('runs', i.id), []);
+    assertEquals(await serviceRows('attempts', i.id), []);
+    assertEquals((await serviceRows('refused_replays', i.id)).map((row) => [row.day, row.refusals]), [[day, REFUSED_REPLAYS_MAX]]);
+    const other = await call('submit-run', run(short), as(d));
+    assertEquals([other.status, other.json], [422, { error: 'logEnded' }], 'another identity is not refused');
+    const racing = Array.from({ length: 20 }, (_, n) => n + 1);
+    const counts = await Promise.all(racing.map(() => serviceRpc('count_refused_replay', { player: d.id, run_day: day - 30 })));
+    assertEquals(counts.sort((x, y) => Number(x) - Number(y)), racing, 'racing counts all count');
+    const { status: restStatus, json: restJson } = await rest('refused_replays?select=*', PUBLISHABLE_KEY, i.token);
+    assertEquals([restStatus, (restJson as { code?: string }).code], [403, '42501'], 'the counts are not readable by the player');
   });
 
   await t.step('daily_results: refused without a sign-in, null without an attempt', async () => {

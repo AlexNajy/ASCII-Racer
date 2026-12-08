@@ -1,7 +1,7 @@
 -- Keys, constraints and cascades, written as the service role like the Edge Functions will.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(41);
+select plan(43);
 
 insert into auth.users (id, is_anonymous) values
   ('00000000-0000-0000-0000-00000000000a', true),
@@ -111,6 +111,11 @@ select throws_ok(
   '23505', null, 'a second log for the same run'
 );
 
+select lives_ok(
+  $$insert into public.refused_replays (user_id, day) values ('00000000-0000-0000-0000-00000000000a', 10)$$,
+  'a count of refused replays'
+);
+
 reset role;
 delete from auth.users where id = '00000000-0000-0000-0000-00000000000a';
 select is(
@@ -124,6 +129,10 @@ select is(
 select is(
   (select count(*) from public.run_logs where user_id = '00000000-0000-0000-0000-00000000000a'),
   0::bigint, 'deleting the user removes its logs'
+);
+select is(
+  (select count(*) from public.refused_replays where user_id = '00000000-0000-0000-0000-00000000000a'),
+  0::bigint, 'deleting the user removes its counts of refused replays'
 );
 select is(
   (select count(*) from public.attempts where user_id = '00000000-0000-0000-0000-00000000000b'),

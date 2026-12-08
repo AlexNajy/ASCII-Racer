@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { startAttempt, submitRun, type Store, type StoredRun } from '../../supabase/functions/_shared/handlers.ts';
+import {
+  REFUSED_REPLAYS_MAX,
+  startAttempt,
+  submitRun,
+  type Store,
+  type StoredRun,
+} from '../../supabase/functions/_shared/handlers.ts';
 import { drivenDailyLog } from '../../supabase/functions/tests/dailyLog.ts';
 import { DAILY_EPOCH, MS_PER_DAY } from '../game/daily.ts';
 import { DailyBackend, RETRY_DELAYS_MS, type Reply } from './dailyBackend.ts';
@@ -13,6 +19,7 @@ const HOUR_MS = 3600 * 1000;
 class MemoryStore implements Store {
   attempts = new Set<string>();
   runs = new Map<string, StoredRun>();
+  refused = new Map<string, number>();
   async startAttempt(userId: string, day: number) {
     const key = `${userId}/${day}`;
     const isNew = !this.attempts.has(key);
@@ -29,6 +36,14 @@ class MemoryStore implements Store {
     this.attempts.add(key);
     this.runs.set(key, run);
     return { stored: true, ticks: run.ticks };
+  }
+  async refusedReplays(userId: string, day: number) {
+    return this.refused.get(`${userId}/${day}`) ?? 0;
+  }
+  async countRefusedReplay(userId: string, day: number) {
+    const count = (this.refused.get(`${userId}/${day}`) ?? 0) + 1;
+    this.refused.set(`${userId}/${day}`, count);
+    return count;
   }
 }
 
@@ -95,5 +110,49 @@ describe('a daily raced offline, sent the next day, against the real handlers', 
     expect(backend.status(record, DAY)).toBe('stored');
     expect([...store.attempts]).toEqual([`player/${DAY}`]);
     expect(store.runs.get(`player/${DAY}`)?.nickname).toBe('racer one');
+  });
+});
+
+describe("the server's limit on refused replays, against the real handlers", () => {
+  it('is a final refusal on the page: shown as unavailable, never sent again', async () => {
+    const store = new MemoryStore();
+    store.refused.set(`player/${DAY}`, REFUSED_REPLAYS_MAX);
+    const now = DAILY_EPOCH + DAY * MS_PER_DAY + HOUR_MS;
+    const answers: string[] = [];
+    const timers: (() => void)[] = [];
+    const driven = drivenDailyLog(DAY);
+    let record: DailyRecord | null = finishedRecord(DAY, driven.ticks, driven.text);
+    const backend = new DailyBackend({
+      transport: {
+        async post(name, body): Promise<Reply> {
+          const reply = await (name === 'start-attempt' ? startAttempt : submitRun)(body, 'player', now, store);
+          if (name === 'submit-run') answers.push(`${reply.code} ${JSON.stringify(reply.body)}`);
+          return { status: reply.code, body: reply.body };
+        },
+      },
+      auth: { token: async () => 'token', refresh: async () => 'token' },
+      timer: {
+        set(callback) {
+          timers.push(callback);
+          return () => undefined;
+        },
+      },
+      record: () => record,
+      write: (next) => (record = mergeForStore(record, next, DAY)),
+      nickname: () => 'racer one',
+      log: () => undefined,
+      today: () => DAY,
+      attemptStarted: () => undefined,
+    });
+    backend.open();
+    await settle();
+    expect(answers).toEqual(['429 {"error":"tooManyRefusals"}']);
+    expect(record?.sent).toEqual({ status: 'refused', reason: 'tooManyRefusals' });
+    expect(backend.status(record, DAY)).toBe('unavailable');
+    backend.close();
+    backend.open();
+    await settle();
+    expect(answers).toHaveLength(1);
+    expect(store.runs.size).toBe(0);
   });
 });

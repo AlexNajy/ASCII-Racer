@@ -18,6 +18,11 @@ export function restStore(supabaseUrl: string, serviceKey: string): Store {
     return value;
   }
 
+  function count(value: unknown): number {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('database: expected a count');
+    return value;
+  }
+
   const key = (userId: string, day: number) => `user_id=eq.${encodeURIComponent(userId)}&day=eq.${day}`;
 
   return {
@@ -49,6 +54,15 @@ export function restStore(supabaseUrl: string, serviceKey: string): Store {
       );
       if (!result || typeof result.stored !== 'boolean') throw new Error('database: store_run gave no result');
       return { stored: result.stored, ticks: Number(result.ticks) };
+    },
+    async refusedReplays(userId, day) {
+      const [row] = rows(await call(`refused_replays?select=refusals&${key(userId, day)}`));
+      return row ? count(row.refusals) : 0;
+    },
+    async countRefusedReplay(userId, day) {
+      return count(
+        await call('rpc/count_refused_replay', { method: 'POST', body: JSON.stringify({ player: userId, run_day: day }) }),
+      );
     },
   };
 }

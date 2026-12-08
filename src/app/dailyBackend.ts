@@ -79,6 +79,7 @@ export const FINAL_REFUSALS = [
   'invalidNickname',
   'malformed',
   'bodyTooLarge',
+  'tooManyRefusals', // the server's limit on replays that did not finish; a gateway's bare 429 is tried again
 ] as const;
 
 const UNAUTHORIZED = 401;

@@ -170,6 +170,11 @@ describe("the server's answers", () => {
       [refused(422, 'inputsAfterFinish'), final('inputsAfterFinish')],
       [refused(400, 'malformed'), final('malformed')],
       [refused(413, 'bodyTooLarge'), final('bodyTooLarge')],
+      [refused(429, 'tooManyRefusals'), final('tooManyRefusals')],
+      [{ status: 429, body: null }, { retry: 'status 429' }],
+      [{ status: 429, body: { message: 'Too many requests' } }, { retry: 'status 429' }],
+      [refused(429, 'too many'), { retry: 'too many' }],
+      [refused(500, 'tooManyRefusals'), { retry: 'tooManyRefusals' }],
       [refused(401, 'unauthorized'), { retry: 'unauthorized' }],
       [refused(500, 'internal'), { retry: 'internal' }],
       [refused(503, 'authUnavailable'), { retry: 'authUnavailable' }],
@@ -472,8 +477,9 @@ describe('sending the daily run', () => {
   });
 
   it('keeps a refusal for good and never sends again', async () => {
-    for (const error of ['versionMismatch', 'tooLate', 'badLog', 'logEnded', 'inputsAfterFinish', 'invalidNickname']) {
-      const h = harness({ answers: { 'submit-run': [refused(error === 'versionMismatch' || error === 'tooLate' ? 409 : 422, error)] } });
+    const codes: Record<string, number> = { versionMismatch: 409, tooLate: 409, tooManyRefusals: 429 };
+    for (const error of ['versionMismatch', 'tooLate', 'badLog', 'logEnded', 'inputsAfterFinish', 'invalidNickname', 'tooManyRefusals']) {
+      const h = harness({ answers: { 'submit-run': [refused(codes[error] ?? 422, error)] } });
       h.backend.open();
       await settle();
       expect(h.record()?.sent).toEqual({ status: 'refused', reason: error });
