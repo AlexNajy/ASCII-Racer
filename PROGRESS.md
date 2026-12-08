@@ -1041,3 +1041,10 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
 - Accepted and written in `docs/backend.md`: the check and the count are not one transaction, so requests sent at the same instant can each replay once before the count lands (once per identity and day); a fresh anonymous identity starts at zero (the sign-up rate limit is the bound; the hosted project's setting was not looked at); old rows are not cleaned up, as `attempts` and `runs` are not.
 - Checked by the lead: the migration and the handler read; `npm run check` (104 files, 1552 tests, the functions' 36); `npm run backend:test` green after the lead's added step (pgTAP 225 in 5 files, the functions' 36 and 19 steps, the rest as before). Nothing drawn changed: no shots. No version, hash or reference value changed.
 - Decision in `SPEC.md`. With this, step 23 has eight entries done and one blocked (the guest on the old city, branch `improvements-3-stale-city`). Next: the pull request `Step 23: Improvements 3`.
+
+## 2026-12-08: step 23 merged
+
+- Pull request 27 (`Step 23: Improvements 3`): CI green (`check` 1 min 53 s, `backend` 6 min 11 s, `hosted` 20 s, all far inside the new time limits), merged with a merge commit. The step's checkbox stays open for its one blocked entry (the guest on the old city, branch `improvements-3-stale-city`), as step 20's does.
+- The deploy ran in its new order for the first time and passed: `build` (check, build, artifact; 1 min 37 s), then `backend` (41 s: `Applying migration 20261208000000_refused_replays.sql`, both functions deployed), then `deploy` (10 s). The old site met the new server for about 13 s between the functions' deploy and the Pages job's end.
+- Next: improvement round 4 on branch `improvements-4`. Performance goes first when the Mac is on power; it is on battery (29 %).
+
