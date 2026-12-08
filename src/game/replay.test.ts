@@ -69,7 +69,7 @@ function freshReplayWorld(c: Case, vertices = false): World {
   return createRaceWorld(settingsOf(c), { ...DEFAULT_CAR_SETTINGS }, c.seed, optionsOf(c), vertices);
 }
 
-describe('replay', { timeout: 30000 }, () => {
+describe('replay', () => {
   it.each(CASES)('gives the live finish for the recorded race in city $seed ($length, $blocksPerSide blocks)', (c) => {
     const { log, ticks, gates } = recordedCase(c);
     expect(log.length).toBe(ticks);

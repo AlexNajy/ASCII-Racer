@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { ownBucket, type DailyResults } from '../app/dailyResults.ts';
+import { MAX_RESULT_COUNT, ownBucket, parseDailyResults, RESULT_BUCKETS, type DailyResults } from '../app/dailyResults.ts';
+import { shareText } from '../app/share.ts';
+import { MAX_RUN_TICKS } from '../game/inputLog.ts';
 import { sampleBoard } from '../dev/sampleBoard.ts';
 import { dailyResultsLayout, drawDailyResultsScreen, FIRST_TEXT, percentText, rankText, type DailyResultsScreen } from './dailyScreens.ts';
 import { menuEntryAt } from './menuScreen.ts';
@@ -225,6 +227,7 @@ describe('standing', () => {
     const alone = board([3000], 0);
     expect(rankText(alone)).toBe('#1 of 1');
     expect(percentText(alone)).toBe(FIRST_TEXT);
+    expect(FIRST_TEXT).toBe('the first to finish'); // no "today": the results stay open past midnight and show other days' tries
     expect(rankText(board([3000, 3100], null))).toBeNull();
     expect(percentText(board([3000, 3100], null))).toBeNull();
   });
@@ -320,6 +323,42 @@ describe('daily results board screen', () => {
       }
     }
     expect(styles.size).toBeGreaterThan(8);
+  });
+
+  it('never throws or draws undefined with the largest values the parser accepts, at any grid size or in the share text', () => {
+    const from = MAX_RUN_TICKS - RESULT_BUCKETS;
+    const counts = (first: number, last: number) => Array.from({ length: RESULT_BUCKETS }, (_, i) => (i === 0 ? first : i === RESULT_BUCKETS - 1 ? last : 0));
+    const top = (own: boolean) => Array.from({ length: 10 }, (_, i) => ({ rank: 1, nickname: 'twelve chars', ticks: from, own: own && i === 0 }));
+    const answers = [
+      // the slowest of all: the largest rank
+      { count: MAX_RESULT_COUNT, own: { ticks: MAX_RUN_TICKS, rank: MAX_RESULT_COUNT, slower: 0 }, top: top(false), histogram: { from, to: MAX_RUN_TICKS, counts: counts(MAX_RESULT_COUNT - 1, 1) } },
+      // the fastest, in a bucket holding nearly everyone
+      { count: MAX_RESULT_COUNT, own: { ticks: from, rank: 1, slower: MAX_RESULT_COUNT - 10 }, top: top(true), histogram: { from, to: MAX_RUN_TICKS + RESULT_BUCKETS, counts: counts(MAX_RESULT_COUNT - 1, 1) } },
+      { count: MAX_RESULT_COUNT, own: null, top: top(false), histogram: { from, to: MAX_RUN_TICKS, counts: counts(MAX_RESULT_COUNT, 0) } },
+    ];
+    const boards = answers.map((answer) => parseDailyResults(answer));
+    for (const board of boards) expect(board).not.toBeNull();
+    const shown = boards.flatMap((board) => [screen({ board, ticks: board!.own?.ticks ?? MAX_RUN_TICKS, nickname: 'twelve chars' }), screen({ board, ticks: null, leaderboard: 'unavailable' })]);
+    for (const board of boards) {
+      const text = shareText({ day: DAY, ticks: board!.own?.ticks ?? MAX_RUN_TICKS, results: board });
+      expect(text).not.toMatch(/undefined|NaN/);
+    }
+    const problems: string[] = [];
+    for (let columns = 1; columns <= 300; columns++) {
+      for (let rows = 1; rows <= 100; rows += columns % 7 === 0 ? 1 : 9) {
+        for (const state of shown) {
+          const grid = new TextGrid(columns, rows);
+          try {
+            drawDailyResultsScreen(grid, state);
+          } catch (error) {
+            problems.push(`${columns} × ${rows}: ${String(error)}`);
+            continue;
+          }
+          if (/undefined|NaN/.test(text(grid))) problems.push(`${columns} × ${rows}: ${text(grid)}`);
+        }
+      }
+    }
+    expect(problems.slice(0, 5)).toEqual([]);
   });
 
   it('rewrites only its own rows when the countdown runs out or the status changes', () => {

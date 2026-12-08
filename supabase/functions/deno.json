@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "lib": ["deno.ns", "dom", "dom.iterable", "dom.asynciterable"],
+    "lib": ["deno.window"],
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true

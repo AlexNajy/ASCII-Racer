@@ -1,7 +1,7 @@
 import type { OpenLot, Side } from '../../../game/buildings.ts';
 import { CURB_HEIGHT, subtract, type City, type Rect } from '../../../game/city.ts';
 import { hypot } from '../../../math/deterministic.ts';
-import { POND_RADIUS } from '../../../game/park.ts';
+import { POND_RADIUS, POND_SIDES } from '../../../game/park.ts';
 import type { Vec3 } from '../../../math/mat4.ts';
 import { MATERIAL } from '../../materials.ts';
 import { box, withMaterial } from '../../shapes.ts';
@@ -20,6 +20,10 @@ const ALLEY_MIDDLE = 0.2; // share of an alley's length kept free of dumpsters a
 const SEATING_SPACING = 7;
 const MIN_SEATING_WIDTH = 4;
 const PARK_PATH_WIDTH = 3;
+// A path stops where its corners meet the pond's first flat side, a few cm inside the shore; the pond has a corner on each axis.
+const PATH_END_MARGIN = 0.03; // m
+const POND_CORNER_ANGLE = (2 * Math.PI) / POND_SIDES;
+const PARK_PATH_END = POND_RADIUS - ((1 - Math.cos(POND_CORNER_ANGLE)) / Math.sin(POND_CORNER_ANGLE)) * (PARK_PATH_WIDTH / 2) - PATH_END_MARGIN;
 const PARK_TREES = 22;
 const TREE_CLEARANCE = 3; // m from the edges of what a tree avoids
 const KIOSK_CLEARANCE = 4; // m from the kiosk's centre, along x and z
@@ -126,14 +130,23 @@ function plaza({ rect }: OpenLot, random: () => number): Model {
   return combine(models);
 }
 
+// The four paths, from the middle of each side to the pond's shore.
+export function parkPaths(rect: Rect): Rect[] {
+  const [cx, cz] = [(rect.minX + rect.maxX) / 2, (rect.minZ + rect.maxZ) / 2];
+  const half = PARK_PATH_WIDTH / 2;
+  return [
+    { ...rect, minX: cx - half, maxX: cx + half, maxZ: cz - PARK_PATH_END },
+    { ...rect, minX: cx - half, maxX: cx + half, minZ: cz + PARK_PATH_END },
+    { ...rect, minZ: cz - half, maxZ: cz + half, maxX: cx - PARK_PATH_END },
+    { ...rect, minZ: cz - half, maxZ: cz + half, minX: cx + PARK_PATH_END },
+  ];
+}
+
 // Paths from the middle of each side to the pond, trees everywhere else, lamps along the paths.
 function park({ rect }: OpenLot, random: () => number): Model {
   const [cx, cz] = [(rect.minX + rect.maxX) / 2, (rect.minZ + rect.maxZ) / 2];
   const half = PARK_PATH_WIDTH / 2;
-  const paths: Rect[] = [
-    { ...rect, minX: cx - half, maxX: cx + half },
-    { ...rect, minZ: cz - half, maxZ: cz + half },
-  ];
+  const paths = parkPaths(rect);
   const y = GROUND + 0.03;
   const models: Model[] = [
     { vertices: withMaterial(paths.flatMap((p) => box([p.minX, GROUND, p.minZ], [p.maxX, y, p.maxZ], PATH_COLOR)), MATERIAL.concrete), colliders: [] },

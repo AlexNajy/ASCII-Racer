@@ -1487,6 +1487,31 @@ describe('lobby net: untrusted input', { timeout: 60_000 }, () => {
     expect(guestNet(b).stats.fillRequests + guestNet(b).stats.resyncRequests).toBe(0);
   });
 
+  // The upper bound above says a guest is held to the budget; this says the budget is its own every window: asking for all
+  // it may, a guest gets nearly FILL_BYTES_LIMIT in each second, the first ones and the late ones, and no more.
+  const FILL_SERVED_PER_SECOND_MIN = 7_000; // bytes, of the 8 192 a second the budget gives: a shorter limit or a longer window serves less
+  it('a guest asking for all it may is served nearly FILL_BYTES_LIMIT in every window, the late ones too', () => {
+    const { sim, clients } = perfectLobby(2, { ...PERFECT, delay: 10 }, 6);
+    const host = sim.host.net as LobbyHost;
+    const [a] = clients as [Client, Client];
+    const seconds: number[] = [];
+    let before = sim.traffic.hostControl.bytes;
+    for (let ms = 0; ms < 10_000; ms += 5) {
+      host.receive(a.peer, 'control', encodeFillRequest(host.world.state.tick - FRAME_HISTORY + 1, 255));
+      sim.run(5);
+      if ((ms + 5) % 1_000 === 0) {
+        seconds.push(sim.traffic.hostControl.bytes - before);
+        before = sim.traffic.hostControl.bytes;
+      }
+    }
+    console.log(`fill budget per second: ${seconds.join(' ')}`);
+    for (const bytes of seconds.slice(2)) {
+      expect(bytes).toBeGreaterThanOrEqual(FILL_SERVED_PER_SECOND_MIN);
+      expect(bytes).toBeLessThanOrEqual(FILL_BYTES_LIMIT + 3 * FRAMES_HEADER_BYTES);
+    }
+    expect(host.stats.fillsRefused).toBeGreaterThan(0);
+  });
+
   it('a snapshot of a state that could never be is refused', () => {
     const world = lobbyWorld();
     addCar(world, 0);
@@ -1705,6 +1730,24 @@ describe('lobby net: short dropouts', { timeout: 300_000 }, () => {
       expect(run.settled.every((ms) => ms >= 0)).toBe(true);
     });
   }
+
+  // The budget is per FILL_WINDOW, not for the life of the link: a guest with a dropout every 1.5 s asks for more than
+  // FILL_BYTES_LIMIT in all, over many windows, and is served every time.
+  it('an honest guest with a recurring dropout is filled past FILL_BYTES_LIMIT in all, over many windows, none refused', () => {
+    const run = dropoutRun(20, 450, 1_500, 200);
+    const { sim, guest } = run;
+    const net = guestNet(guest);
+    const host = hostStats(sim);
+    const windows = Math.floor((200 * TICKS_PER_SECOND) / FILL_WINDOW);
+    expect(sim.traffic.hostControl.bytes).toBeGreaterThan(1.25 * FILL_BYTES_LIMIT);
+    expect(net.stats.fillRequests).toBeGreaterThanOrEqual(100);
+    expect(host.fillsServed).toBe(net.stats.fillRequests);
+    expect(host.fillsRefused).toBe(0);
+    expect(net.stats.resyncRequests).toBe(0);
+    expect(host.framesFilled).toBeGreaterThanOrEqual(windows);
+    expect(run.heldMs).toBe(0);
+    expect(sim.mismatches()).toEqual([]);
+  });
 
   // One dropout, link back to the confirmed state within NEAR_BASE of its usual lag. Before the fill a snapshot did it
   // in 70 to 85 ms at 20 ms one way, 250 to 285 at 80, about 800 at 250 (round 2's review).

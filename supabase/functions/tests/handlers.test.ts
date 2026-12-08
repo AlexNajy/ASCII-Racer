@@ -1,6 +1,7 @@
-import { assert, assertEquals } from '@std/assert';
+import { assert, assertEquals, assertRejects } from '@std/assert';
 import {
   DAY_GRACE_MS,
+  REFUSED_REPLAYS_MAX,
   startAttempt,
   submitRun,
   type Reply,
@@ -23,8 +24,11 @@ const LAST_MS = MS_PER_DAY - 1; // 23:59:59.999
 class FakeStore implements Store {
   attempts = new Set<string>();
   runs = new Map<string, StoredRun>();
+  refused = new Map<string, number>();
   // A run that turns up between the check and the write, as from a racing submit.
   racedTicks: number | null = null;
+  countFails = false;
+  readFails = false;
 
   startAttempt(userId: string, day: number) {
     const key = `${userId}/${day}`;
@@ -42,6 +46,17 @@ class FakeStore implements Store {
     this.attempts.add(key); // as store_run: the attempt with the run when there is none
     this.runs.set(key, run);
     return Promise.resolve({ stored: true, ticks: run.ticks });
+  }
+  refusedReplays(userId: string, day: number) {
+    if (this.readFails) return Promise.reject(new Error('database down'));
+    return Promise.resolve(this.refused.get(`${userId}/${day}`) ?? 0);
+  }
+  countRefusedReplay(userId: string, day: number) {
+    if (this.countFails) return Promise.reject(new Error('database down'));
+    const key = `${userId}/${day}`;
+    const count = (this.refused.get(key) ?? 0) + 1;
+    this.refused.set(key, count);
+    return Promise.resolve(count);
   }
 }
 
@@ -321,8 +336,105 @@ Deno.test('submit-run: the cheaper check answers first', async () => {
     [{ log: '' }, late, new FakeStore(), 'tooLate'],
     [{ log: '' }, at(DAY, NOON), new FakeStore(), 'badLog'],
     [{ log: '' }, at(DAY, NOON), withAttempt(), 'badLog'],
+    [{ log: '' }, at(DAY, NOON), atRefusalLimit(), 'tooManyRefusals'],
   ];
   for (const [overrides, now, store, error] of cases) {
     assertEquals((await submitRun(submission(overrides), USER, now, store)).body.error, error);
   }
+});
+
+const cutLog = encodeLogText(driven.log.slice(0, 100));
+const overLog = encodeLogText(new Uint8Array([...driven.log, driven.log[driven.log.length - 1]]));
+const TOO_MANY = refused(429, 'tooManyRefusals');
+
+function atRefusalLimit(userId = USER, day = DAY): FakeStore {
+  const store = new FakeStore();
+  store.refused.set(`${userId}/${day}`, REFUSED_REPLAYS_MAX);
+  return store;
+}
+
+Deno.test('submit-run: replays that do not finish are counted, then refused before replaying', async () => {
+  const store = new FakeStore();
+  for (let i = 1; i <= REFUSED_REPLAYS_MAX; i++) {
+    const [log, reason] = i % 2 ? [cutLog, 'logEnded'] : [overLog, 'inputsAfterFinish'];
+    assertEquals(await submitRun(submission({ log }), USER, at(DAY, NOON), store), refused(422, reason), `send ${i}`);
+    assertEquals(store.refused.get(`${USER}/${DAY}`), i);
+  }
+  assertEquals(await submitRun(submission({ log: cutLog }), USER, at(DAY, NOON), store), TOO_MANY);
+  // A log that would finish is not replayed either.
+  assertEquals(await submitRun(submission(), USER, at(DAY, NOON), store), TOO_MANY);
+  assertEquals(await submitRun(submission({ log: 'not base64!' }), USER, at(DAY, NOON), store), TOO_MANY);
+  assertEquals(store.refused.get(`${USER}/${DAY}`), REFUSED_REPLAYS_MAX);
+  assertEquals([store.attempts.size, store.runs.size], [0, 0]);
+});
+
+Deno.test('submit-run: a log that does not decode costs no replay and is not counted', async () => {
+  const store = new FakeStore();
+  for (let i = 0; i <= REFUSED_REPLAYS_MAX + 1; i++) {
+    assertEquals(
+      await submitRun(submission({ log: 'not base64!' }), USER, at(DAY, NOON), store),
+      refused(422, 'badLog', { fault: 'text' }),
+    );
+  }
+  assertEquals(store.refused.size, 0);
+  assertEquals((await submitRun(submission(), USER, at(DAY, NOON), store)).body.status, 'stored');
+});
+
+Deno.test('submit-run: a finished run after one refusal less than the limit is stored, and not counted', async () => {
+  const store = new FakeStore();
+  for (let i = 1; i < REFUSED_REPLAYS_MAX; i++) {
+    assertEquals(await submitRun(submission({ log: cutLog }), USER, at(DAY, NOON), store), refused(422, 'logEnded'));
+  }
+  assertEquals(await submitRun(submission(), USER, at(DAY, NOON), store), {
+    code: 200,
+    body: { status: 'stored', ticks: driven.ticks },
+  });
+  assertEquals(store.refused.get(`${USER}/${DAY}`), REFUSED_REPLAYS_MAX - 1);
+});
+
+Deno.test('submit-run: a stored run answers before the count, whatever it is', async () => {
+  const store = new FakeStore();
+  assertEquals((await submitRun(submission(), USER, at(DAY, NOON), store)).body.status, 'stored');
+  store.refused.set(`${USER}/${DAY}`, REFUSED_REPLAYS_MAX + 3);
+  store.readFails = true;
+  for (const log of [driven.text, cutLog, 'not base64!']) {
+    assertEquals(await submitRun(submission({ log }), USER, at(DAY, NOON), store), {
+      code: 200,
+      body: { status: 'alreadyStored', ticks: driven.ticks },
+    });
+  }
+});
+
+Deno.test('submit-run: the count is per identity and per day', async () => {
+  const store = atRefusalLimit();
+  assertEquals(await submitRun(submission({ log: cutLog }), USER, at(DAY, NOON), store), TOO_MANY);
+  assertEquals(await submitRun(submission({ log: cutLog }), OTHER, at(DAY, NOON), store), refused(422, 'logEnded'));
+  const yesterday = submission({ day: DAY - 1, log: encodeLogText(drivenDailyLog(DAY - 1).log.slice(0, 100)) });
+  assertEquals(await submitRun(yesterday, USER, at(DAY, NOON), store), refused(422, 'logEnded'));
+  assertEquals((await submitRun(submission(), OTHER, at(DAY, NOON), store)).body.status, 'stored');
+  assertEquals(
+    [...store.refused].sort(),
+    [[`${USER}/${DAY - 1}`, 1], [`${USER}/${DAY}`, REFUSED_REPLAYS_MAX], [`${OTHER}/${DAY}`, 1]],
+  );
+});
+
+Deno.test('submit-run: a count that cannot be written leaves the refusal as it is', async () => {
+  const store = new FakeStore();
+  store.countFails = true;
+  const logged: unknown[] = [];
+  const consoleError = console.error;
+  console.error = (...args: unknown[]) => logged.push(args);
+  try {
+    assertEquals(await submitRun(submission({ log: cutLog }), USER, at(DAY, NOON), store), refused(422, 'logEnded'));
+  } finally {
+    console.error = consoleError;
+  }
+  assertEquals([store.refused.size, logged.length], [0, 1]);
+});
+
+Deno.test('submit-run: a count that cannot be read fails the request like any database error', async () => {
+  const store = new FakeStore();
+  store.readFails = true;
+  await assertRejects(() => submitRun(submission(), USER, at(DAY, NOON), store));
+  assertEquals(store.runs.size, 0);
 });

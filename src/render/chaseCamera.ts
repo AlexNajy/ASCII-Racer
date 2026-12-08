@@ -1,8 +1,8 @@
 import type { Vec3 } from '../math/mat4.ts';
-import type { Camera } from '../render/camera.ts';
-import { wrapAngle, type Car, type CarSettings } from './car.ts';
-import { segmentHit, type Collider } from './collision.ts';
-import { takeMouseMovement } from './input.ts';
+import type { Camera } from './camera.ts';
+import { wrapAngle, type Car, type CarSettings } from '../game/car.ts';
+import { segmentHit, type Collider } from '../game/collision.ts';
+import { takeMouseMovement } from '../input/input.ts';
 
 export interface ChaseCameraSettings {
   distance: number; // m behind the car, at standstill

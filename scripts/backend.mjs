@@ -5,10 +5,8 @@
 // `node scripts/backend.mjs start` only starts the stack, `node scripts/backend.mjs stop` stops it.
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { DENO_CONFIG, E2E_TESTS, UNIT_TESTS } from './functions-config.mjs';
 
-const DENO_CONFIG = 'supabase/functions/deno.json';
-const UNIT_TESTS = ['supabase/functions/tests/handlers.test.ts', 'supabase/functions/tests/http.test.ts'];
-const E2E_TESTS = ['supabase/functions/tests/e2e.test.ts'];
 const LOBBY_TESTS = 'scripts/lobby-e2e.ts';
 const BROWSER_TESTS = 'scripts/lobby-browsers.mjs';
 const RACE_BROWSER_TESTS = 'scripts/lobby-race-browsers.ts';

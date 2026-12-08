@@ -84,9 +84,13 @@ describe('lobby members', () => {
       expect(smallMeta(value)).toBe(false);
     }
     const huge = { ...GUEST, nickname: 'x'.repeat(1_000_000) };
-    const started = performance.now();
-    for (let i = 0; i < 10_000; i++) smallMeta(huge);
-    expect(performance.now() - started).toBeLessThan(100);
+    let best = Infinity; // the best of three: reading the million characters would cost seconds, one slow sample is noise
+    for (let sample = 0; sample < 3; sample++) {
+      const started = performance.now();
+      for (let i = 0; i < 10_000; i++) smallMeta(huge);
+      best = Math.min(best, performance.now() - started);
+    }
+    expect(best).toBeLessThan(100);
   });
 
   it('peer ids are hex of the fixed length', () => {

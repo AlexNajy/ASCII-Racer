@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { fetchBoard, withDeadline, type Auth, type BackendConfig, type Timer, type Transport } from './dailyBackend.ts';
+import { fetchBoard, refusedByAuth, withDeadline, type Auth, type BackendConfig, type Timer, type Transport } from './dailyBackend.ts';
 import { fallbackStorage } from './fallbackStorage.ts';
 import { lobbyRealtimeOptions } from './lobbyChannelBrowser.ts';
 
@@ -85,8 +85,15 @@ export function browserBackend(config: BackendConfig): BrowserBackend {
     return signingIn;
   };
 
+  // A session the auth server refuses to refresh is dead even while its access token has not expired (auth-js keeps
+  // it then): dropped on this page, so the next token() signs in afresh. Any other failure keeps it, as above.
   const refresh = () => {
-    const refreshing = async () => (await (await client()).auth.refreshSession()).data.session?.access_token ?? null;
+    const refreshing = async () => {
+      const auth = (await client()).auth;
+      const { data, error } = await auth.refreshSession();
+      if (refusedByAuth(error)) await auth.signOut({ scope: 'local' });
+      return data.session?.access_token ?? null;
+    };
     return withDeadline(refreshing(), AUTH_TIMEOUT_MS, null, timer);
   };
 

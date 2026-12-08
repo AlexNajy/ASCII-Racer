@@ -120,6 +120,17 @@ export function joinLobbyAt(code: string, status: JoinStatus | null): GameState 
   return { kind: 'joinLobby', ...joinLobbyScreen(code, status) };
 }
 
+// A page back from the back/forward cache whose lobby was left as it went (pagehide): the host on the menu as after
+// its Esc, a guest on the join screen as when its lobby closed, a join on its way cancelled as by Esc; null for a
+// state that is no lobby's.
+export function afterLobbyLeft(state: GameState): GameState | null {
+  if (state.kind === 'lobby') return state.role === 'host' ? menuAt('createLobby') : joinLobbyAt(state.code, 'closed');
+  if (state.kind === 'loading' && state.mode === 'changedLobby') return menuAt('createLobby');
+  if (state.kind === 'loading' && state.mode === 'joinedLobby') return joinLobbyAt(state.code, 'closed');
+  if (state.kind === 'joinLobby' && state.status === 'joining') return pressEscape(state);
+  return null;
+}
+
 export function loadingDaily(day: number, route: Route): GameState {
   return { kind: 'loading', mode: 'daily', day, route };
 }

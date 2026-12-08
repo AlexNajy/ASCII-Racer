@@ -142,7 +142,7 @@ describe('lobby world: a lone car drives as in single player', () => {
     }
   });
 
-  it("ends a driven race's log exactly where the race world's car ends", { timeout: 30000 }, () => {
+  it("ends a driven race's log exactly where the race world's car ends", () => {
     const settings = medium(2);
     const race = createRaceWorld(lobbyCitySettings(settings), { ...DEFAULT_CAR_SETTINGS }, 2, { length: ROUTE_LENGTHS.medium }, false);
     const start = { ...race.car };

@@ -2,7 +2,7 @@
 -- anonymous sign-in), switched with the JWT claims PostgREST sets.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(75);
+select plan(85);
 
 -- a: the player under test, b and c: other players
 insert into auth.users (id, is_anonymous) values
@@ -24,7 +24,8 @@ insert into public.run_logs (user_id, day, log) values
 
 select ok(
   (select bool_and(relrowsecurity) from pg_class
-   where oid in ('public.attempts'::regclass, 'public.runs'::regclass, 'public.run_logs'::regclass)),
+   where oid in ('public.attempts'::regclass, 'public.runs'::regclass, 'public.run_logs'::regclass,
+                 'public.refused_replays'::regclass)),
   'row level security is enabled on every table'
 );
 select is(
@@ -47,19 +48,21 @@ create function pg_temp.privs(tbl text, grantee_name text) returns text language
     and a.grantee = case when grantee_name = 'public' then 0 else (select oid from pg_roles where rolname = grantee_name) end
 $$;
 
-select is(pg_temp.privs(t, 'anon'), '', 'anon has no privilege on ' || t) from unnest(array['attempts', 'runs', 'run_logs']) t;
-select is(pg_temp.privs(t, 'public'), '', 'public has no privilege on ' || t) from unnest(array['attempts', 'runs', 'run_logs']) t;
+select is(pg_temp.privs(t, 'anon'), '', 'anon has no privilege on ' || t) from unnest(array['attempts', 'runs', 'run_logs', 'refused_replays']) t;
+select is(pg_temp.privs(t, 'public'), '', 'public has no privilege on ' || t) from unnest(array['attempts', 'runs', 'run_logs', 'refused_replays']) t;
 select is(pg_temp.privs('attempts', 'authenticated'), 'SELECT', 'authenticated: exactly SELECT on attempts');
 select is(pg_temp.privs('runs', 'authenticated'), '', 'authenticated: nothing on runs');
 select is(pg_temp.privs('run_logs', 'authenticated'), '', 'authenticated: nothing on run_logs');
+select is(pg_temp.privs('refused_replays', 'authenticated'), '', 'authenticated: nothing on refused_replays');
 -- The migration grants these four; the local default privileges give service_role more, which is fine.
 select ok(
   string_to_array(pg_temp.privs(t, 'service_role'), ',') @> array['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
   'service_role: select, insert, update, delete on ' || t
-) from unnest(array['attempts', 'runs', 'run_logs']) t;
+) from unnest(array['attempts', 'runs', 'run_logs', 'refused_replays']) t;
 select is(
   (select count(*) from pg_attribute
-   where attrelid in ('public.attempts'::regclass, 'public.runs'::regclass, 'public.run_logs'::regclass)
+   where attrelid in ('public.attempts'::regclass, 'public.runs'::regclass, 'public.run_logs'::regclass,
+                      'public.refused_replays'::regclass)
      and attacl is not null),
   0::bigint, 'no column level privileges'
 );
@@ -80,6 +83,14 @@ select is(
 select is(
   pg_temp.fprivs('public.store_run(uuid, integer, integer, text, integer, text)', 'service_role'), 'EXECUTE',
   'service_role: exactly EXECUTE on store_run'
+);
+select is(
+  pg_temp.fprivs('public.count_refused_replay(uuid, integer)', r), '',
+  r || ' has no privilege on count_refused_replay'
+) from unnest(array['public', 'anon', 'authenticated']) r;
+select is(
+  pg_temp.fprivs('public.count_refused_replay(uuid, integer)', 'service_role'), 'EXECUTE',
+  'service_role: exactly EXECUTE on count_refused_replay'
 );
 select is(
   pg_temp.fprivs('public.daily_results(integer)', r), '',
@@ -116,6 +127,7 @@ set local request.jwt.claims to '{"role":"anon"}';
 select throws_ok('select * from public.attempts', '42501', null, 'anon: attempts unreadable');
 select throws_ok('select * from public.runs', '42501', null, 'anon: runs unreadable');
 select throws_ok('select * from public.run_logs', '42501', null, 'anon: run_logs unreadable');
+select throws_ok('select * from public.refused_replays', '42501', null, 'anon: refused_replays unreadable');
 select throws_ok(
   $$insert into public.attempts (user_id, day) values ('00000000-0000-0000-0000-00000000000a', 12)$$,
   '42501', null, 'anon: no insert into attempts'
@@ -216,6 +228,7 @@ select throws_ok(
   '42501', null, 'a: no delete of its run'
 );
 select throws_ok('delete from public.run_logs', '42501', null, 'a: no delete of logs');
+select throws_ok('select * from public.refused_replays', '42501', null, 'a: refused_replays unreadable');
 select throws_ok('truncate public.attempts', '42501', null, 'a: no truncate');
 
 -- The second layer: with every table privilege granted back, row level security alone still

@@ -8,7 +8,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "check": "tsc && npm test && vite build",
+    "check": "tsc && tsc -p tsconfig.scripts.json && node scripts/functions-check.mjs && npm test && vite build",
     "shots": "node scripts/shots.mjs",
     "perf": "node scripts/perf.mjs",
     "preview-image": "node scripts/preview.mjs",
@@ -17,12 +17,16 @@
     "backend:test": "node scripts/backend.mjs",
     "backend:stop": "node scripts/backend.mjs stop"
   },
+  "engines": {
+    "node": "^22.18.0 || ^24.0.0 || >=26.0.0"
+  },
   "devDependencies": {
+    "@types/node": "^24.19.4",
     "deno": "^2.9.6",
     "playwright-core": "^1.65.1",
     "supabase": "^3.4.0",
     "typescript": "~6.0.2",
-    "vite": "^8.3.0",
+    "vite": "^8.4.1",
     "vitest": "^5.1.1"
   },
   "dependencies": {

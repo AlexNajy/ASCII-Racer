@@ -88,6 +88,7 @@ const SHOTS = [
   { name: 'garage', camera: null, mode: 'glyphs', tick: 120, state: 'garage' },
   { name: 'garage-hatchback', camera: null, mode: 'glyphs', tick: 240, state: 'garage', shape: 'hatchback', color: 'sky' },
   { name: 'garage-pickup', camera: null, mode: 'glyphs', tick: 840, state: 'garage', shape: 'pickup', color: 'gold', entry: 1 },
+  { name: 'garage-tall', camera: null, mode: 'glyphs', tick: 240, state: 'garage', viewport: [800, 1000] },
   { name: 'garage-van', camera: null, mode: 'glyphs', tick: 360, state: 'garage', shape: 'van', color: 'silver' },
   { name: 'garage-wedge', camera: null, mode: 'glyphs', tick: 720, state: 'garage', shape: 'wedge', color: 'magenta' },
   { name: 'race-pickup', camera: null, mode: 'glyphs', tick: 420, drive: true, shape: 'pickup', color: 'teal' },

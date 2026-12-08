@@ -15,35 +15,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The server first, so the site is never newer than it. Without the secrets it skips and succeeds.
-  backend:
-    if: github.ref == 'refs/heads/main'
-    timeout-minutes: 20
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: node scripts/deploy-backend.mjs deploy
-        env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
-          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
-
+  # First: a failing check or upload deploys nothing anywhere. `env` only reads the project's public key.
   build:
     if: github.ref == 'refs/heads/main'
-    needs: backend
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: .nvmrc
           cache: npm
       - run: npm ci
       # VITE_SUPABASE_URL and VITE_SUPABASE_KEY for the build; nothing without the secrets.
@@ -58,10 +39,33 @@ jobs:
         with:
           path: dist
 
-  # A job of its own: straight after the upload in the same job, the artifact is sometimes not listed yet.
-  deploy:
+  # Second: the server is updated once the site is known to build. Without the secrets it skips and succeeds.
+  backend:
     if: github.ref == 'refs/heads/main'
     needs: build
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: node scripts/deploy-backend.mjs deploy
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+
+  # Last, and only if the backend succeeded, so the site is never newer than its server. A job of its own:
+  # straight after the upload in the same job, the artifact is sometimes not listed yet.
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: [build, backend]
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     environment:
       name: github-pages

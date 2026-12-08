@@ -33,8 +33,10 @@ const WHEEL_RADIUS = 0.33;
 const BIG_WHEEL_RADIUS = 0.38; // the pickup's
 const WHEEL_WIDTH = 0.28;
 const WHEEL_SIDES = 8;
-// From the centre to each axle. Every shape has its wheels here, so drift particles (render/drift.ts) fit them all.
-const AXLE = 1.45;
+// From the centre to each axle, and to each wheel's middle sideways. Every shape has its wheels here, so drift
+// particles (render/drift.ts) fit them all.
+export const AXLE = 1.45;
+export const WHEEL_TRACK = HALF_WIDTH - WHEEL_WIDTH / 2;
 export const LIGHT_DEPTH = 0.05; // how far the lights stand out of the nose and tail
 // The coupe's lights; the other shapes say their own.
 const LIGHTS: Lights = { width: 0.4, x: 0.55, bottom: 0.48, top: 0.7 }; // tall enough to cover a cell from the chase camera
@@ -160,7 +162,7 @@ function wheels(radius = WHEEL_RADIUS): number[] {
   const vertices: number[] = [];
   for (const x of [-1, 1]) {
     for (const z of [-AXLE, AXLE]) {
-      const centre: Vec3 = [x * (HALF_WIDTH - WHEEL_WIDTH / 2), radius, z];
+      const centre: Vec3 = [x * WHEEL_TRACK, radius, z];
       vertices.push(...disc(centre, [x, 0, 0], radius, WHEEL_WIDTH, WHEEL_SIDES, TYRE_COLOR));
     }
   }

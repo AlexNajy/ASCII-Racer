@@ -1010,9 +1010,13 @@ describe('car contact: cost', () => {
     [0, 8, 40, 72, 80, 20, 44, 60].forEach((junction, slot) => put(far, slot, createCar(junctions[junction]!.x, junctions[junction]!.z, 0)));
     const coast = lobbyInputs();
     const contactFree = (cars: (Car | null)[]) => {
-      const begin = performance.now();
-      for (let i = 0; i < 10000; i++) resolveCarContacts(cars, far.previousCars, far.impacts, far.city.colliders, LOBBY_CAR_SETTINGS);
-      return (performance.now() - begin) / 10000;
+      let best = Infinity; // the best of five, so one slow sample of a busy machine doesn't decide
+      for (let sample = 0; sample < 5; sample++) {
+        const begin = performance.now();
+        for (let i = 0; i < 2000; i++) resolveCarContacts(cars, far.previousCars, far.impacts, far.city.colliders, LOBBY_CAR_SETTINGS);
+        best = Math.min(best, (performance.now() - begin) / 2000);
+      }
+      return best;
     };
     // Ten times what a quiet machine takes, so a loaded CI runner doesn't fail them; they catch a real slowdown only.
     expect(contactFree(far.state.cars)).toBeLessThan(0.02); // ms, the broad phase alone (about 0.6 µs)

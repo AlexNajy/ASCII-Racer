@@ -72,7 +72,7 @@ function digest(route: Route): number {
   return hasher.value;
 }
 
-describe('daily race', { timeout: 30000 }, () => {
+describe('daily race', () => {
   it.each(REFERENCE_RACES)('matches the stored seed and route for day %i', (day, seed, stored) => {
     const race = dailyRace(day);
     expect(race.seed).toBe(seed);

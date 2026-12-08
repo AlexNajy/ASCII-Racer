@@ -32,6 +32,15 @@ export const GARAGE_CAMERA: Readonly<Camera> = {
   pitch: -Math.atan2(CAMERA_HEIGHT - LOOK_AT_HEIGHT, CAMERA_DISTANCE),
 };
 
+// The least tangent of half the view's angle across: the turning car, as tall as the van, needs 0.49 (see garage.test.ts), with some air round it.
+const MIN_HALF_WIDTH_TAN = 0.53;
+
+// The vertical field of view (radians) the garage draws with: the given one, or wider when the window is so narrow
+// that the car would run off its sides.
+export function garageFieldOfView(fieldOfView: number, aspect: number): number {
+  return 2 * Math.atan(Math.max(Math.tan(fieldOfView / 2), MIN_HALF_WIDTH_TAN / aspect));
+}
+
 // The car's heading at a (fractional) tick: one slow turn every GARAGE_TURN_TICKS, to the left.
 export function garageHeading(tick: number): number {
   return (2 * Math.PI * (tick % GARAGE_TURN_TICKS)) / GARAGE_TURN_TICKS;

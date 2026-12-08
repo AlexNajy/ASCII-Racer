@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bucketOf, type DailyResults, ownBucket, parseDailyResults, percentFaster, RESULT_BUCKETS } from './dailyResults.ts';
+import { bucketOf, type DailyResults, MAX_RESULT_COUNT, ownBucket, parseDailyResults, percentFaster, RESULT_BUCKETS } from './dailyResults.ts';
 
 function counts(filled: Record<number, number>): number[] {
   return Array.from({ length: RESULT_BUCKETS }, (_, i) => filled[i] ?? 0);
@@ -169,6 +169,17 @@ describe('parseDailyResults', () => {
 
   it.each(MALFORMED)('gives null for %s', (_, json) => {
     expect(parseDailyResults(json)).toBeNull();
+  });
+
+  it("takes counts up to the database's integer, never past it", () => {
+    const many = (count: number) => ({
+      count,
+      own: { ticks: 7000, rank: 1, slower: count - 1 },
+      top: Array.from({ length: 10 }, (_, i) => ({ rank: 1, nickname: 'abc', ticks: 7000, own: i === 0 })),
+      histogram: { from: 7000, to: 7048, counts: counts({ 0: count }) },
+    });
+    expect(parseDailyResults(many(MAX_RESULT_COUNT))?.count).toBe(MAX_RESULT_COUNT);
+    for (const count of [MAX_RESULT_COUNT + 1, 1e15, Number.MAX_SAFE_INTEGER]) expect(parseDailyResults(many(count))).toBeNull();
   });
 
   it('never throws on odd values', () => {

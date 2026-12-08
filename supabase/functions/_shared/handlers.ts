@@ -14,6 +14,8 @@ import {
 
 export const DAY_GRACE_MS = 5 * 60 * 1000; // after 00:00 UTC yesterday's daily can still be started
 export const SUBMIT_DAYS_AFTER = 1; // a run can be submitted on its day and this many days after
+// Replays that did not finish, per identity and day, after which submit-run refuses before replaying.
+export const REFUSED_REPLAYS_MAX = 5;
 const BODY_SLACK = 1024; // bytes for everything in a submit besides the log
 export const START_BODY_MAX = BODY_SLACK;
 export const SUBMIT_BODY_MAX = MAX_LOG_TEXT + BODY_SLACK;
@@ -38,12 +40,15 @@ export interface Store {
   // Run and log together, with the try's attempt when it has none; when a run for that try is there already nothing
   // changes and its ticks come back.
   storeRun(run: StoredRun): Promise<{ stored: boolean; ticks: number }>;
+  refusedReplays(userId: string, day: number): Promise<number>;
+  countRefusedReplay(userId: string, day: number): Promise<number>; // the new count
 }
 
 const OK = 200;
 const MALFORMED = 400;
 const CONFLICT = 409; // the request doesn't fit the server's state: version, day
 const UNPROCESSABLE = 422; // the run itself is refused: nickname, log, replay
+const TOO_MANY = 429;
 
 function refuse(code: number, error: string, extra: Record<string, unknown> = {}): Reply {
   return { code, body: { error, ...extra } };
@@ -104,11 +109,20 @@ export async function submitRun(body: unknown, userId: string, nowMs: number, st
   // storeRun makes the attempt with it.
   const storedTicks = await store.runTicks(userId, day);
   if (storedTicks !== null) return { code: OK, body: { status: 'alreadyStored', ticks: storedTicks } };
+  if ((await store.refusedReplays(userId, day)) >= REFUSED_REPLAYS_MAX) return refuse(TOO_MANY, 'tooManyRefusals');
 
   const decoded = decodeLogText(log);
   if (!decoded.ok) return refuse(UNPROCESSABLE, 'badLog', { fault: decoded.fault });
   const result = replayDaily(day, decoded.log);
-  if (!result.finished) return refuse(UNPROCESSABLE, result.reason);
+  if (!result.finished) {
+    try {
+      await store.countRefusedReplay(userId, day);
+    } catch (error) {
+      // The refusal stays final for the page; the count misses one.
+      console.error(error);
+    }
+    return refuse(UNPROCESSABLE, result.reason);
+  }
 
   const stored = await store.storeRun({ userId, day, ticks: result.ticks, nickname, version, log });
   return { code: OK, body: { status: stored.stored ? 'stored' : 'alreadyStored', ticks: stored.ticks } };

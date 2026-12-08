@@ -10,21 +10,22 @@ import { createScreech } from './audio/tyres.ts';
 import { createAudioTuning } from './audio/tuning.ts';
 import { createDevMenu, Movement, RenderMode, type DevSettings } from './dev/menu.ts';
 import { advanceClock, capFrameSeconds, createClock, TICK_SECONDS, TICKS_PER_SECOND } from './game/clock.ts';
-import { blendCars, CAR_WIDTH, createCar, DEFAULT_CAR_SETTINGS, type Car, type CarSettings, type Impact } from './game/car.ts';
-import { NO_INPUT, readCarInput } from './game/carInput.ts';
-import { updateFlyCamera } from './game/flyCamera.ts';
+import { blendCars, createCar, DEFAULT_CAR_SETTINGS, type Car, type CarSettings, type Impact } from './game/car.ts';
+import { NO_INPUT } from './game/carInput.ts';
+import { readCarInput } from './input/readCarInput.ts';
+import { updateFlyCamera } from './render/flyCamera.ts';
 import {
   createChaseCamera,
   DEFAULT_CHASE_CAMERA_SETTINGS,
   updateChaseCamera,
   type ChaseCameraSettings,
-} from './game/chaseCamera.ts';
+} from './render/chaseCamera.ts';
 import { inset, SETBACK } from './game/buildings.ts';
 import { DEFAULT_CITY_SETTINGS, CURB_HEIGHT, subtract, Zone, type CitySettings, type Rect } from './game/city.ts';
 import { pushOutOfColliders } from './game/collision.ts';
 import { FENCE_HEIGHT } from './game/fences.ts';
-import { lotPavements } from './game/lots.ts';
-import { POND_RADIUS } from './game/park.ts';
+import { isLotZone, lotPavements, type LotZone } from './game/lots.ts';
+import { POND_RADIUS, POND_SIDES } from './game/park.ts';
 import { signalPhase } from './game/signals.ts';
 import { generateRoute, type Route } from './game/route.ts';
 import { goTick, raceTicks, type Race } from './game/race.ts';
@@ -74,6 +75,7 @@ import {
   type DailyRecord,
 } from './app/dailyRecord.ts';
 import {
+  afterLobbyLeft,
   afterTick,
   dailyRacing,
   dailyResults,
@@ -130,7 +132,7 @@ import {
   trackKeyboard,
   trackKeyPress,
   trackMouse,
-} from './game/input.ts';
+} from './input/input.ts';
 import {
   createColorTarget,
   createRenderTarget,
@@ -173,6 +175,7 @@ import {
   GARAGE_CAMERA,
   GARAGE_LIGHT_DIRECTION,
   GARAGE_LIGHT_INTENSITY,
+  garageFieldOfView,
   garageFloorVertices,
   garageHeading,
 } from './render/garage.ts';
@@ -180,6 +183,8 @@ import { routeGateVertices } from './render/models/gate.ts';
 import { DEFAULT_SKY_SETTINGS, FLOATS_PER_STAR, starVertices, type SkySettings } from './render/sky.ts';
 import { headlight, HEADLIGHT_SOFT_EDGE } from './render/headlights.ts';
 import { burst, createParticles, FLOATS_PER_PARTICLE, MAX_PARTICLES, particleVertices, updateParticles, type ParticleKind } from './render/particles.ts';
+import { debrisOrigin } from './render/debrisOrigin.ts';
+import { createGround, pavementRects } from './render/ground.ts';
 import { DRIFT_SLIDE_SPEED, rearWheels, slideSpeed } from './render/drift.ts';
 import vertexSource from './shaders/triangle.vert.glsl?raw';
 import fragmentSource from './shaders/triangle.frag.glsl?raw';
@@ -382,9 +387,11 @@ const DEBRIS_HEIGHT = 0.7; // m, about the bumper
 const OTHER_CARS_PARTICLE_LIMIT = MAX_PARTICLES - 600;
 
 // Debris flies back off the wall from where the car touched it, more and faster the harder it hit.
-function crashDebris({ speed, normalX, normalZ }: Impact, car: Car = world.car, limit = MAX_PARTICLES) {
+function crashDebris(impact: Impact, car: Car = world.car, limit = MAX_PARTICLES) {
+  const { speed, normalX, normalZ } = impact;
   if (speed < DEBRIS_MIN_SPEED) return;
-  const contact: Vec3 = [car.x - normalX * (CAR_WIDTH / 2), DEBRIS_HEIGHT, car.z - normalZ * (CAR_WIDTH / 2)];
+  const [x, z] = debrisOrigin(car, impact);
+  const contact: Vec3 = [x, DEBRIS_HEIGHT, z];
   const count = Math.round(speed * DEBRIS_PER_SPEED);
   burst(particles, DEBRIS, contact, [normalX, 0, normalZ], count, speed * DEBRIS_SPEED_SHARE, limit);
 }
@@ -411,15 +418,13 @@ const CONCRETE_COLOR: Vec3 = [0.42, 0.42, 0.42];
 const GRASS_COLOR: Vec3 = [0.2, 0.45, 0.15];
 
 // What each block's ground is made of. With `sidewalk`, the setback in front of the buildings is concrete and the
-// ground sits inside it. 'lot': a car park at road level inside a sidewalk with an entrance (game/lots.ts).
-const ZONE_SURFACES: Record<Zone, { material: Material; color: Vec3; sidewalk?: boolean } | 'lot'> = {
+// ground sits inside it. Lot zones (game/lots.ts) are not here: a car park at road level inside a sidewalk with an entrance.
+const ZONE_SURFACES: Record<Exclude<Zone, LotZone>, { material: Material; color: Vec3; sidewalk?: boolean }> = {
   [Zone.LowDensity]: { material: 'concrete', color: CONCRETE_COLOR },
   [Zone.MidDensity]: { material: 'concrete', color: CONCRETE_COLOR },
   [Zone.HighRise]: { material: 'concrete', color: CONCRETE_COLOR },
   [Zone.Houses]: { material: 'grass', color: GRASS_COLOR, sidewalk: true },
   [Zone.Park]: { material: 'grass', color: GRASS_COLOR },
-  [Zone.Supermarket]: 'lot',
-  [Zone.ParkingLot]: 'lot',
   [Zone.Plaza]: { material: 'concrete', color: CONCRETE_COLOR },
 };
 
@@ -429,7 +434,6 @@ const BEACON_ON_TICKS = TICKS_PER_SECOND / 2;
 // The next gate breathes between GATE_PULSE_MIN and full glow, brightest on whole cycles of the tick.
 const GATE_PULSE_TICKS = 2 * TICKS_PER_SECOND;
 const GATE_PULSE_MIN = 0.7;
-const POND_SIDES = 24;
 const POND_COLOR: Vec3 = [0.15, 0.3, 0.6];
 const FENCE_COLOR: Vec3 = [0.45, 0.35, 0.25];
 
@@ -446,8 +450,8 @@ function buildCityMeshes({ city, layout, driveways, models, fences, streetLights
   const pavements = uploadMesh(
     city.blocks.flatMap((block) => {
       const { rect, zone } = block;
+      if (isLotZone(zone)) return curb(lotPavements(block, buildings).flatMap((r) => slab(r, 0, CURB_HEIGHT, CONCRETE_COLOR)));
       const surface = ZONE_SURFACES[zone];
-      if (surface === 'lot') return curb(lotPavements(block, buildings).flatMap((r) => slab(r, 0, CURB_HEIGHT, CONCRETE_COLOR)));
       const { material, color, sidewalk } = surface;
       if (!sidewalk) {
         const vertices = slab(rect, 0, CURB_HEIGHT, color);
@@ -549,6 +553,8 @@ const dailyBackend = createDailyBackend(backendSettings, () => ({
   },
   nickname: () => playerSettings.nickname,
   log: (message) => console.log(message),
+  today: () => dayNumber(now()),
+  attemptStarted: (day) => resultsBoard?.stored(day),
 }));
 // The daily results' leaderboard, fetched while the results are open; a board that changes redraws the whole text
 // layer, as its layout may differ.
@@ -642,7 +648,19 @@ function leaveLobby() {
   lobbySession?.leave();
   lobbySession = null;
 }
-window.addEventListener('pagehide', leaveLobby);
+// A page kept in the back/forward cache comes back with its lobby left as it went: never in a lobby without a session.
+let leftOnHide = false;
+window.addEventListener('pagehide', () => {
+  leftOnHide ||= lobbySession !== null;
+  leaveLobby();
+});
+window.addEventListener('pageshow', (event) => {
+  const left = leftOnHide;
+  leftOnHide = false;
+  if (!event.persisted || !left || dead) return;
+  const next = afterLobbyLeft(gameState);
+  if (next) changeState(next);
+});
 if (lobbyMeshDebug) {
   const debug = lobbyMeshDebug;
   Object.assign(window, {
@@ -690,15 +708,12 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) lobbyHardest = null;
 });
 stopGame = () => {
-  try {
-    audio.stop();
-  } catch {
-    // The lobby is left all the same.
-  }
-  try {
-    leaveLobby();
-  } catch {
-    // The page is dead either way.
+  for (const stop of [() => audio.stop(), stopLobbyNet, leaveLobby]) {
+    try {
+      stop();
+    } catch {
+      // The rest stop all the same.
+    }
   }
 };
 if (dead) stopGame();
@@ -1090,6 +1105,7 @@ if (urlResults && world.race?.phase === 'finished') {
       : selectEntry({ kind: 'results', mode: 'unlimited', route: world.race.route, ticks, selected: FIRST_OPTION }, urlParams.entry ?? FIRST_OPTION);
 }
 let cityMeshes = buildCityMeshes(world);
+let ground = createGround(pavementRects(world.city, world.layout.buildings));
 // The race's gates, rebuilt whenever its route changes; none in free driving.
 let gateMesh: Mesh | null = null;
 let gateRoute: Route | null = null;
@@ -1113,6 +1129,7 @@ function loadCity(settings: CitySettings) {
   builtCity = JSON.stringify(settings);
   regenerateWorldCity(world);
   cityMeshes = buildCityMeshes(world);
+  ground = createGround(pavementRects(world.city, world.layout.buildings));
   gl!.deleteTexture(signals.texture);
   signals = createSignalTexture(gl!, world.city.junctions.length);
   // The new map may be smaller than the old one; the HUD draws itself again next frame.
@@ -1967,7 +1984,7 @@ function drawFrame(timeMs: number) {
   }
   const { hardest } = frameImpact;
   if (hardest) thuds.hit(hardest.speed, hardest.normalX, hardest.normalZ, engineHeard(gameState, world.race !== null));
-  updateParticles(particles, dt);
+  updateParticles(particles, dt, ground);
   // Drawn between the last two ticks by the time left over, so motion is smooth on any refresh rate.
   const { car } = world;
   const drawnCar = blendCars(world.previousCar, car, lobbyLink && gameState.kind === 'lobby' ? lobbyLink.fraction() : clock.leftover / TICK_SECONDS);
@@ -2167,7 +2184,8 @@ function drawFrame(timeMs: number) {
   const pulse = 0.5 + 0.5 * Math.cos((2 * Math.PI * (world.tick % GATE_PULSE_TICKS)) / GATE_PULSE_TICKS);
   gl!.uniform1f(gatePulseLocation, GATE_PULSE_MIN + (1 - GATE_PULSE_MIN) * pulse);
   const aspect = canvas.width / canvas.height;
-  const projection = perspective(((settings.fovDegrees + fovBoost) * Math.PI) / 180, aspect, NEAR_PLANE, settings.viewDistance);
+  const fieldOfView = ((settings.fovDegrees + fovBoost) * Math.PI) / 180;
+  const projection = perspective(inGarage ? garageFieldOfView(fieldOfView, aspect) : fieldOfView, aspect, NEAR_PLANE, settings.viewDistance);
   gl!.uniformMatrix4fv(projectionLocation, false, projection);
   gl!.activeTexture(gl!.TEXTURE3);
   updateSignalTexture(gl!, signals, world.signalOffsets.map((offset) => signalPhase(world.tick, offset)));

@@ -175,6 +175,7 @@ export function collidersIn(colliders: readonly Collider[], lowX: number, highX:
 // indexes `items`, the colliders' places in the list, in list order within a cell.
 export const GRID_CELL = 16; // m
 const GRID_MIN_COLLIDERS = 64; // shorter lists are scanned whole
+export const GRID_MAX_CELLS = 65_536; // a list spread over more cells (a real city has under 3 000) is scanned whole
 const GRID_SCAN_SHARE = 4; // a query whose box covers more than a quarter of the cells scans the whole list
 
 export interface ColliderGrid {
@@ -203,7 +204,7 @@ function cellOf(value: number, origin: number): number {
 }
 
 // The grid for a list, built on its first query; null for a list that is scanned whole (short, not frozen so it may
-// still change, or holding a rect that isn't finite and ordered).
+// still change, holding a rect that isn't finite and ordered, or spread over more than GRID_MAX_CELLS cells).
 export function colliderGrid(colliders: readonly Collider[]): ColliderGrid | null {
   if (colliders.length < GRID_MIN_COLLIDERS || !Object.isFrozen(colliders)) return null;
   let grid = grids.get(colliders);
@@ -230,6 +231,7 @@ function buildGrid(colliders: readonly Collider[]): ColliderGrid | null {
   }
   const columns = cellOf(farX, originX) + 1;
   const rows = cellOf(farZ, originZ) + 1;
+  if (!(columns * rows <= GRID_MAX_CELLS)) return null;
   const firstColumn = new Int32Array(colliders.length);
   const firstRow = new Int32Array(colliders.length);
   const lastColumn = new Int32Array(colliders.length);
