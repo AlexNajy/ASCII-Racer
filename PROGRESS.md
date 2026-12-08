@@ -1045,6 +1045,6 @@ The lead's journal: one entry per finished sub-step, newest last. What was built
 ## 2026-12-08: step 23 merged
 
 - Pull request 27 (`Step 23: Improvements 3`): CI green (`check` 1 min 53 s, `backend` 6 min 11 s, `hosted` 20 s, all far inside the new time limits), merged with a merge commit. The step's checkbox stays open for its one blocked entry (the guest on the old city, branch `improvements-3-stale-city`), as step 20's does.
-- The deploy ran in its new order for the first time and passed: `build` (check, build, artifact; 1 min 37 s), then `backend` (41 s: `Applying migration 20261208000000_refused_replays.sql`, both functions deployed), then `deploy` (10 s). The old site met the new server for about 13 s between the functions' deploy and the Pages job's end.
+- The deploy ran in its new order for the first time and passed: `build` (check, build, artifact; 1 min 37 s), then `backend` (41 s: `Applying migration 20261208000000_refused_replays.sql`, both functions deployed), then `deploy` (10 s). The old site met the new server for at most 19 s (the functions deployed at 22:06:05, the Pages job ended at 22:06:24).
 - Next: improvement round 4 on branch `improvements-4`. Performance goes first when the Mac is on power; it is on battery (29 %).
 
