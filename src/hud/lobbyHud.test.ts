@@ -155,19 +155,15 @@ describe('lobby panel in the driving HUD', () => {
     expect(text(narrow)).toContain('GATE');
   });
 
-  it('never overlaps the minimap', () => {
+  it('never overlaps the minimap, which takes a smaller scale or none to leave it room', () => {
     for (const [columns, rows] of [[100, 24], [100, 30], [80, 20], [120, 40]]) {
       const grid = new TextGrid(columns, rows);
-      drawHud(grid, { speed: 0, topSpeed: 32, lobby, minimap: { minimap, car: { x: 0, z: 0, heading: 0 } } });
-      const only = new TextGrid(columns, rows);
-      drawHud(only, { speed: 0, topSpeed: 32, minimap: { minimap, car: { x: 0, z: 0, heading: 0 } } });
-      const shown = text(grid).includes('LOBBY');
-      if (!shown) continue;
-      const { width, height } = lobbyPanelSize(lobby);
-      for (let y = 0; y < rows; y++) {
-        for (let x = 0; x < columns; x++) {
-          const inPanel = x >= 1 && x < 1 + width && y >= 1 && y < 1 + height;
-          if (!inPanel) expect(grid.get(x, y)).toEqual(only.get(x, y));
+      const placed: { left: number; top: number; width: number; height: number }[] = [];
+      drawHud(grid, { speed: 0, topSpeed: 32, lobby, minimap: { minimap, car: { x: 0, z: 0, heading: 0 } } }, placed);
+      expect(text(grid), `${columns} x ${rows}`).toContain('LOBBY');
+      for (const [i, a] of placed.entries()) {
+        for (const b of placed.slice(i + 1)) {
+          expect(a.left < b.left + b.width && b.left < a.left + a.width && a.top < b.top + b.height && b.top < a.top + a.height, `${columns} x ${rows}`).toBe(false);
         }
       }
     }

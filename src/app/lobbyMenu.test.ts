@@ -9,6 +9,7 @@ import {
   HOST_RACING_HINT,
   lobbyAfterRace,
   lobbyHint,
+  offlineLobbyValues,
   lobbyKey,
   lobbySettingsChange,
   QUESTION_GUARD_MS,
@@ -137,5 +138,14 @@ describe('the panel hint', () => {
     expect(lobbyHint('host', true, { end: true, at: 100 }, 100 + REFUSED_SHOWN_MS - 1)).toBe(END_REFUSED_HINT);
     expect(lobbyHint('host', true, { end: true, at: 100 }, 100 + REFUSED_SHOWN_MS)).toBe(HOST_RACING_HINT);
     expect(lobbyHint('guest', false, { end: false, at: 100 }, 100)).toBe(GUEST_HINT);
+  });
+});
+
+describe('the offline lobby', () => {
+  it('shows the host its hint row, as an open lobby does, and what Enter does in a race', () => {
+    const state = { kind: 'lobby', role: 'host', code: 'ABC234' } as LobbyState;
+    expect(offlineLobbyValues(state, false, null, 0)).toEqual({ code: 'ABC234', players: 1, status: 'offline', hint: HOST_IDLE_HINT });
+    expect(offlineLobbyValues(state, true, null, 0).hint).toBe(HOST_RACING_HINT);
+    expect(offlineLobbyValues({ ...state, role: 'guest' }, false, null, 0).hint).toBe(GUEST_HINT);
   });
 });

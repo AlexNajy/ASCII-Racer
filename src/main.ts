@@ -52,7 +52,7 @@ import { joinLobbyKey, joinLobbyPaste, type JoinLobbyChange } from './app/joinLo
 import { sampleCars, sampleLinks, sampleLobby, samplePeer } from './dev/sampleLobby.ts';
 import { sampleRace } from './dev/sampleRace.ts';
 import { type BoardRow, LobbyResults, NameMemory, OwnRaceView, ownRaceEvent, raceActive, raceLine, RaceStarts } from './app/lobbyRaceScreen.ts';
-import { BOARD_GUEST_HINT, BOARD_HOST_HINT, lobbyAfterRace, lobbyHint, lobbyKey, lobbySettingsChange, type LobbyKey } from './app/lobbyMenu.ts';
+import { BOARD_GUEST_HINT, BOARD_HOST_HINT, lobbyAfterRace, lobbyHint, lobbyKey, lobbySettingsChange, offlineLobbyValues, type LobbyKey } from './app/lobbyMenu.ts';
 import { ownCarShown, watchCamera, watchText } from './app/lobbyWatch.ts';
 import { CarCorrections, CarMeshCache, lookVertices, otherCars, type OtherCar } from './render/otherCars.ts';
 import { NameLabels, nameOccluders, placeLabels, tagColor, type NameTag, type PlacedLabel } from './hud/nameLabels.ts';
@@ -147,7 +147,7 @@ import { flightPath, flightPose } from './render/menuFlight.ts';
 import { createGlyphAtlas } from './render/glyphs.ts';
 import { cellGrid } from './render/cellGrid.ts';
 import { createHudTexture, uploadHud } from './hud/hudTexture.ts';
-import { drawHud, END_RACE_QUESTION, GIVE_UP_QUESTION, giveUpShown, type Rect as HudRect } from './hud/hud.ts';
+import { drawHud, drawHudSettled, END_RACE_QUESTION, GIVE_UP_QUESTION, giveUpShown, type Rect as HudRect } from './hud/hud.ts';
 import { routeGuidance } from './hud/guidance.ts';
 import { createMinimap, type MinimapMarker } from './hud/minimap.ts';
 import { drawFinishScreen, finishLayout } from './hud/finishScreen.ts';
@@ -157,7 +157,7 @@ import { drawMenuScreen, menuEntryAt, menuLayout } from './hud/menuScreen.ts';
 import { dailyResultsLayout, drawDailyResultsScreen, drawPreRaceScreen } from './hud/dailyScreens.ts';
 import { createLobbyLayout, createLobbyRowAt, drawCreateLobbyScreen } from './hud/createLobbyScreen.ts';
 import { drawJoinLobbyScreen } from './hud/joinLobbyScreen.ts';
-import { lobbyPanelSize, type LobbyHudValues } from './hud/lobbyHud.ts';
+import { type LobbyHudValues } from './hud/lobbyHud.ts';
 import { drawSettingsScreen, settingsLayout, settingsRowAt } from './hud/settingsScreen.ts';
 import { drawTestCard } from './hud/testCard.ts';
 import { printableRows, TextGrid } from './hud/textGrid.ts';
@@ -1756,7 +1756,7 @@ function prepareMemberLooks() {
 }
 function lobbyHudValues(state: Extract<GameState, { kind: 'lobby' }>): LobbyHudValues {
   const view = shotLobbyView(state) ?? lobbySession?.view();
-  if (!view) return { code: state.code, players: 1, status: 'offline' };
+  if (!view) return offlineLobbyValues(state, lobbyRacing(), raceRefused, performance.now());
   const links = shotLinks ?? lobbyMesh?.peers();
   return {
     code: view.code,
@@ -1780,7 +1780,7 @@ function guestNetText(): string | null {
   if (link !== 'open') return 'connecting to host...';
   return watchText(lobbyLink.guestStatus() === 'running', lobbyLink.guestHeld(), lobbyLink.ownSlot(), lobbyLink.slots());
 }
-let lobbyLayout: string | null = null; // which lobby elements were drawn: a change of them redraws the text layer
+const lobbyLayout: { key: string | null } = { key: null }; // what the lobby's elements were placed as: a change redraws the text layer
 // The members' names and colours, remembered for the results board whenever the member list changes.
 function rememberMembers() {
   const members = lobbyMembers();
@@ -2090,17 +2090,15 @@ function drawFrame(timeMs: number) {
       // The host's question has its place while a race counts down or runs (and while it is asked).
       const question = hosting && lobbyRaces() && (lobbyRacing() || asking) ? { asked: asking, texts: END_RACE_QUESTION } : undefined;
       const line = lobby ? raceLine(lobby.world.state.race, frameRace, lobby.ownSlot) : null;
-      // In a lobby the elements come and go without a change of state: any change of which are drawn (or of the
-      // panel's size) redraws the text layer, so nothing is left behind.
-      const layout = lobbyValues ? JSON.stringify([lobbyPanelSize(lobbyValues), !!frameRace, !!board, line, !!question]) : null;
-      if (layout !== lobbyLayout) {
-        lobbyLayout = layout;
+      if (!lobbyValues && lobbyLayout.key !== null) {
+        lobbyLayout.key = null;
         hud.clear();
+        minimap.drawn = null;
       }
       drawnRace = { race: frameRace, line, board: board || null };
       const markers: MinimapMarker[] = others.map(({ car: other, color }) => ({ x: other.x, z: other.z, color: tagColor(color.body) }));
       hudRects = [];
-      const questionDrawn = drawHud(hud, {
+      const hudValues = {
         speed: hasCar ? Math.hypot(drawnCar.velocityX, drawnCar.velocityZ) : null,
         topSpeed: world.carSettings.topSpeed,
         minimap: { minimap, car: hasCar ? drawnCar : null, others: markers },
@@ -2116,7 +2114,8 @@ function drawFrame(timeMs: number) {
         raceLine: line,
         board: board ? { rows: board, hint: hosting ? BOARD_HOST_HINT : BOARD_GUEST_HINT } : null,
         question,
-      }, hudRects);
+      };
+      const questionDrawn = lobbyValues ? drawHudSettled(hud, hudValues, lobbyLayout, hudRects) : drawHud(hud, hudValues, hudRects);
       questionShown = questionDrawn && canAskGiveUp(gameState.kind === 'lobby' ? END_RACE_QUESTION : GIVE_UP_QUESTION);
     }
   }

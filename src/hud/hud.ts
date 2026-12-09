@@ -238,6 +238,23 @@ function blankExcept(grid: TextGrid, rect: Rect, kept: Rect): void {
   }
 }
 
+// drawHud for a screen whose elements come and go: the text layer is cleared and drawn again whenever the placed
+// rectangles (or what decides them) differ from the last call's, so nothing of an element that went is left behind.
+export function drawHudSettled(grid: TextGrid, values: HudValues, memo: { key: string | null }, placed?: Rect[]): boolean {
+  const rects: Rect[] = [];
+  let asked = drawHud(grid, values, rects);
+  const key = JSON.stringify([rects, values.minimap?.minimap.layout.scale ?? null, !!values.race, !!values.board, values.raceLine ?? null, !!values.question]);
+  if (key !== memo.key) {
+    memo.key = key;
+    grid.clear();
+    if (values.minimap) values.minimap.minimap.drawn = null;
+    rects.length = 0;
+    asked = drawHud(grid, values, rects);
+  }
+  placed?.push(...rects);
+  return asked;
+}
+
 // True when the give-up question is on the grid after this call. `placed`, when given, gets the rectangle of every
 // element placed (the speedometer's too while it has no car), for what is drawn over the scene around them.
 export function drawHud(grid: TextGrid, { speed, topSpeed, minimap, race, lobby, raceLine, board, question: lobbyQuestion }: HudValues, placed?: Rect[]): boolean {
@@ -253,8 +270,14 @@ export function drawHud(grid: TextGrid, { speed, topSpeed, minimap, race, lobby,
       // speedometer's: only a scale beside the speedometer with a margin between them, and clear of the timer.
       const timer = timerRect(grid);
       const keepTimer = inside(grid, timer) && apart(timer, elements[0].rect);
-      const roomFor = (width: number, height: number) =>
-        grid.rows - MARGIN - height >= 0 && (!keepTimer || apart(timer, { left: MARGIN, top: grid.rows - MARGIN - height, width, height }));
+      // In free lobby driving the panel's place (without the names) is kept too, when the panel could be drawn there at
+      // all. While a race, its line or the results are shown the panel is tried afterwards, as without a map.
+      const panel = lobby && !race && !raceLine && !board ? { left: MARGIN, top: MARGIN, ...lobbyPanelSize(withoutNames(lobby)) } : null;
+      const keepPanel = panel !== null && inside(grid, panel) && apart(panel, elements[0].rect) ? panel : null;
+      const roomFor = (width: number, height: number) => {
+        const rect = { left: MARGIN, top: grid.rows - MARGIN - height, width, height };
+        return rect.top >= 0 && (!keepTimer || apart(timer, rect)) && (!keepPanel || apart(keepPanel, rect));
+      };
       if (fitMinimap(minimap.minimap, grid.rows, left - 2 * MARGIN, roomFor)) {
         const { width, height } = minimap.minimap.layout;
         const mapTop = grid.rows - MARGIN - height;

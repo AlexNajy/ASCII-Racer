@@ -112,6 +112,7 @@ const SHOTS = [
   { name: 'lobby-members', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', drive: true, members: 5 },
   { name: 'lobby-members-full', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', drive: true, members: 8, viewport: [1280, 720] },
   { name: 'lobby-members-small', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', drive: true, members: 8, viewport: [800, 500] },
+  { name: 'lobby-medium-1366', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', drive: true, members: 3, cell: 14, viewport: [1366, 650] },
   { name: 'lobby-members-glyph16', camera: null, mode: 'glyphs', tick: 300, state: 'lobby', drive: true, members: 8, cell: 16, viewport: [640, 400] },
   { name: 'lobby-members-grey', camera: null, mode: 'brightness', tick: 300, state: 'lobby', drive: true, members: 8 },
   // Lobby races on seed 1 (route seed 1, medium): 5 players on the grid, racing, a player who arrived after the start,

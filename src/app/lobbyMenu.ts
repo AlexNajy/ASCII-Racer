@@ -74,5 +74,10 @@ export function lobbyHint(role: 'host' | 'guest', racing: boolean, refused: { en
   return racing ? HOST_RACING_HINT : HOST_IDLE_HINT;
 }
 
+// The panel of a lobby with no session (a build without a backend): Enter and L work there as in an open host's lobby.
+export function offlineLobbyValues(state: LobbyState, racing: boolean, refused: { end: boolean; at: number } | null, now: number) {
+  return { code: state.code, players: 1, status: 'offline', hint: lobbyHint(state.role, racing, refused, now) };
+}
+
 export const BOARD_HOST_HINT = 'enter: next race';
 export const BOARD_GUEST_HINT = 'the host starts the next race';
